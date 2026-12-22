@@ -24,9 +24,20 @@ misc.xml
 deploymentTargetDropDown.xml
 render.experimental.xml
 
-# Keystore files
+# Keystore & secret files
 *.jks
 *.keystore
+*.p12
+.env
+.env.*
+
+# Prebuilt native kernel binaries (fetched/built via scripts, not committed)
+libs/*.aar
+app/libs/*.aar
+core/*/libs/*.aar
+
+# macOS Finder metadata
+.DS_Store
 
 # Google Services (e.g. APIs or Firebase)
 google-services.json
