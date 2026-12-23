@@ -287,7 +287,7 @@ class LiveAurelixApi(
         .header("Accept", "application/json")
 
     companion object {
-        const val DEFAULT_API_BASE_URL = "https://aurelixes.link"
+        const val DEFAULT_API_BASE_URL = "https://portal.aurelixes.com"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()

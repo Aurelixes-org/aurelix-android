@@ -71,38 +71,54 @@ jobs:
         with:
           node-version: "22"
 
-      - uses: actions/setup-go@v5
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure executable scripts & Android Platform 35
+        run: |
+          chmod +x gradlew scripts/build-libbox.sh scripts/publish-release-r2.mjs
+          if [[ ! -d "$ANDROID_HOME/platforms/android-35" ]]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35"
+          fi
+
+      - name: Restore cached libbox.aar
+        id: libbox-cache
+        uses: actions/cache@v4
+        with:
+          path: core/vpn/libs/libbox.aar
+          key: libbox-android-arm64-armv7-${{ hashFiles('scripts/build-libbox.sh') }}
+
+      - name: Setup Go (cache miss only)
+        if: steps.libbox-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
         with:
           go-version: "1.23"
 
-      - name: Install Android NDK & build libbox.aar
+      - name: Install Android NDK & build libbox.aar (cache miss only)
+        if: steps.libbox-cache.outputs.cache-hit != 'true'
         run: |
-          chmod +x gradlew scripts/build-libbox.sh scripts/publish-release-r2.mjs
           NDK_VERSION="27.2.12479018"
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "ndk;$NDK_VERSION"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           go install -v github.com/sagernet/gomobile/cmd/gomobile@v0.1.4
           go install -v github.com/sagernet/gomobile/cmd/gobind@v0.1.4
           export PATH="$(go env GOPATH)/bin:$PATH"
           gomobile init
-          ./scripts/build-libbox.sh --abi arm64-v8a,armeabi-v7a,x86_64
+          ./scripts/build-libbox.sh --abi arm64-v8a,armeabi-v7a
 
-      - name: Run unit tests and publisher self-test
-        run: |
-          ./gradlew testDebugUnitTest --no-daemon
-          node scripts/publish-release-r2.mjs --self-test
-
-      - name: Decode release keystore & assemble signed APKs
+      - name: Run publisher self-test, unit tests & assemble signed APKs
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          node scripts/publish-release-r2.mjs --self-test
+
           KEYSTORE_FILE="$RUNNER_TEMP/aurelix-release.keystore"
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
           export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
-          ./gradlew :app:assembleRelease -PaurelixEnableAbiSplits=true --no-daemon
+
+          ./gradlew testDebugUnitTest :app:assembleRelease -PaurelixEnableAbiSplits=true
 
           ls -la app/build/outputs/apk/release/
           mkdir -p dist/release

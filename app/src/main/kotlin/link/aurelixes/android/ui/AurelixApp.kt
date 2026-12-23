@@ -3,6 +3,7 @@ package link.aurelixes.android.ui
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -309,6 +311,14 @@ private fun AuthGateScreen(
         Spacer(modifier = Modifier.height(24.dp))
 
         Column {
+            Image(
+                painter = painterResource(R.drawable.ic_aurelix_mark),
+                contentDescription = stringResource(R.string.app_name),
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(14.dp)),
+            )
+            Spacer(modifier = Modifier.height(16.dp))
             Text(
                 text = stringResource(R.string.auth_title),
                 style = MaterialTheme.typography.headlineSmall,
