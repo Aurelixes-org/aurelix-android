@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 SING_BOX_VERSION="${SING_BOX_VERSION:-v1.11.4}"
-GO_BUILD_TAGS="with_gvisor,with_quic,with_utls,with_ech"
+GO_BUILD_TAGS="with_gvisor,with_quic,with_utls,with_ech,with_clash_api"
 ABIS="arm64-v8a"
 OUTPUT_PATH="$REPO_ROOT/core/vpn/libs/libbox.aar"
 ANDROID_API_LEVEL="26"

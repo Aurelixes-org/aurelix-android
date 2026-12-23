@@ -2,7 +2,16 @@ package link.aurelixes.android.ui
 
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,12 +39,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,6 +73,10 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -276,37 +291,31 @@ private fun AuthGateScreen(
             .padding(horizontal = 24.dp, vertical = 32.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        // Top language switcher
+        // Subtle, low-contrast language toggle in top-right corner
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            listOf(AppLanguage.ZH_HANS, AppLanguage.EN).forEach { option ->
-                val selected = language == option ||
-                    (language == AppLanguage.SYSTEM && option == AppLanguage.ZH_HANS && Locale.getDefault().language == "zh") ||
-                    (language == AppLanguage.SYSTEM && option == AppLanguage.EN && Locale.getDefault().language != "zh")
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .padding(start = 6.dp)
-                        .heightIn(min = 36.dp)
-                        .clip(CircleShape)
-                        .background(if (selected) colors.surfaceElevated else colors.canvas)
-                        .border(
-                            width = AurelixMetrics.hairline,
-                            color = if (selected) colors.accent else colors.rule,
-                            shape = CircleShape,
-                        )
-                        .clickable { onSelectLanguage(option) }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = option.localizedLabel(),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) colors.accentText else colors.inkSecondary,
-                    )
-                }
+            val isCurrentlyZh = language == AppLanguage.ZH_HANS ||
+                (language == AppLanguage.SYSTEM && Locale.getDefault().language == "zh")
+            val nextLanguage = if (isCurrentlyZh) AppLanguage.EN else AppLanguage.ZH_HANS
+            TextButton(
+                onClick = { onSelectLanguage(nextLanguage) },
+                modifier = Modifier.heightIn(min = 36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Language,
+                    contentDescription = stringResource(R.string.settings_language_label),
+                    tint = colors.inkMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.size(6.dp))
+                Text(
+                    text = nextLanguage.localizedLabel(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.inkMuted,
+                )
             }
         }
 
@@ -450,11 +459,24 @@ private fun DashboardScreen(
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.canvas),
                 actions = {
+                    val refreshSpin = rememberInfiniteTransition(label = "topBarRefreshSpin")
+                    val refreshAngle by refreshSpin.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 360f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 850, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart,
+                        ),
+                        label = "topBarRefreshAngle",
+                    )
                     IconButton(onClick = onRefreshProfile, enabled = !state.isRefreshingProfile) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = stringResource(R.string.nodes_refresh),
-                            tint = colors.inkSecondary,
+                            tint = if (state.isRefreshingProfile) colors.accentText else colors.inkSecondary,
+                            modifier = Modifier.graphicsLayer {
+                                rotationZ = if (state.isRefreshingProfile) refreshAngle else 0f
+                            },
                         )
                     }
                     IconButton(onClick = onOpenSettings) {
@@ -496,85 +518,11 @@ private fun DashboardScreen(
                 )
             }
 
-            // Hero VPN toggle switch placed at the very top
-            VantagePanel {
-                val connectedState = state.vpnState as? VpnConnectionState.Connected
-                var elapsedSec by remember(connectedState?.connectedAtEpochMs) { mutableLongStateOf(0L) }
-                LaunchedEffect(connectedState?.connectedAtEpochMs) {
-                    val startMs = connectedState?.connectedAtEpochMs ?: return@LaunchedEffect
-                    while (true) {
-                        elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(0L)
-                        delay(1000L)
-                    }
-                }
-
-                val ringColor = when (state.vpnState) {
-                    is VpnConnectionState.Connected -> colors.success
-                    is VpnConnectionState.Failed -> colors.danger
-                    VpnConnectionState.Starting,
-                    VpnConnectionState.Reconnecting,
-                    VpnConnectionState.Stopping,
-                    -> colors.warning
-                    VpnConnectionState.Stopped -> colors.buttonBorder
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(116.dp)
-                            .clip(CircleShape)
-                            .background(if (state.vpnState.isActive) colors.accent else colors.surfaceControl)
-                            .border(
-                                width = 2.dp,
-                                color = if (state.vpnState.isActive) colors.success else ringColor,
-                                shape = CircleShape,
-                            )
-                            .clickable(enabled = !state.vpnState.isTransitioning, onClick = onToggleConnect),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PowerSettingsNew,
-                            contentDescription = if (state.vpnState.isActive) {
-                                stringResource(R.string.vpn_action_disconnect)
-                            } else {
-                                stringResource(R.string.vpn_action_connect)
-                            },
-                            tint = if (state.vpnState.isActive) colors.accentInk else colors.ink,
-                            modifier = Modifier.size(44.dp),
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(ringColor),
-                        )
-                        Text(
-                            text = state.vpnState.localizedStatus(),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.ink,
-                        )
-                        if (connectedState != null) {
-                            Text(
-                                text = "· ${formatDuration(elapsedSec)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.accentText,
-                            )
-                        }
-                    }
-                }
-            }
+            // Hero VPN toggle switch with bottom-to-top bubble rise & power switch animation
+            HeroConnectionPanel(
+                vpnState = state.vpnState,
+                onToggleConnect = onToggleConnect,
+            )
 
             // Routing mode selector (Rule / Global / Direct)
             VantagePanel {
@@ -688,6 +636,237 @@ private fun DashboardScreen(
     }
 }
 
+private data class BubbleSpec(
+    val xFraction: Float,
+    val radiusDp: Float,
+    val speedMultiplier: Float,
+    val phaseOffset: Float,
+)
+
+private val HERO_BUBBLES = listOf(
+    BubbleSpec(0.10f, 5f, 1.0f, 0.00f),
+    BubbleSpec(0.22f, 8f, 0.85f, 0.25f),
+    BubbleSpec(0.35f, 4f, 1.15f, 0.55f),
+    BubbleSpec(0.48f, 7f, 0.90f, 0.15f),
+    BubbleSpec(0.62f, 6f, 1.05f, 0.72f),
+    BubbleSpec(0.76f, 9f, 0.80f, 0.40f),
+    BubbleSpec(0.88f, 5f, 1.20f, 0.85f),
+    BubbleSpec(0.28f, 6f, 0.95f, 0.65f),
+    BubbleSpec(0.70f, 4f, 1.10f, 0.10f),
+)
+
+@Composable
+private fun HeroConnectionPanel(
+    vpnState: VpnConnectionState,
+    onToggleConnect: () -> Unit,
+) {
+    val colors = AurelixTheme.colors
+    val connectedState = vpnState as? VpnConnectionState.Connected
+    var elapsedSec by remember(connectedState?.connectedAtEpochMs) { mutableLongStateOf(0L) }
+    LaunchedEffect(connectedState?.connectedAtEpochMs) {
+        val startMs = connectedState?.connectedAtEpochMs ?: return@LaunchedEffect
+        while (true) {
+            elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(0L)
+            delay(1000L)
+        }
+    }
+
+    val targetFill = when (vpnState) {
+        is VpnConnectionState.Connected -> 1f
+        VpnConnectionState.Starting,
+        VpnConnectionState.Reconnecting,
+        -> 0.65f
+        VpnConnectionState.Stopping -> 0.25f
+        VpnConnectionState.Stopped,
+        is VpnConnectionState.Failed,
+        -> 0f
+    }
+    val fillLevel by animateFloatAsState(
+        targetValue = targetFill,
+        animationSpec = tween(durationMillis = 650),
+        label = "heroFillLevel",
+    )
+
+    val buttonScale by animateFloatAsState(
+        targetValue = when (vpnState) {
+            VpnConnectionState.Starting,
+            VpnConnectionState.Reconnecting,
+            -> 0.94f
+            is VpnConnectionState.Connected -> 1.03f
+            else -> 1.0f
+        },
+        animationSpec = tween(durationMillis = 320),
+        label = "heroButtonScale",
+    )
+
+    val buttonContainerColor by animateColorAsState(
+        targetValue = when {
+            vpnState.isActive -> colors.accent
+            vpnState is VpnConnectionState.Starting -> colors.surfaceElevated
+            else -> colors.surfaceControl
+        },
+        animationSpec = tween(durationMillis = 360),
+        label = "heroButtonBg",
+    )
+
+    val ringColor by animateColorAsState(
+        targetValue = when (vpnState) {
+            is VpnConnectionState.Connected -> colors.success
+            is VpnConnectionState.Failed -> colors.danger
+            VpnConnectionState.Starting,
+            VpnConnectionState.Reconnecting,
+            VpnConnectionState.Stopping,
+            -> colors.warning
+            VpnConnectionState.Stopped -> colors.buttonBorder
+        },
+        animationSpec = tween(durationMillis = 360),
+        label = "heroRingColor",
+    )
+
+    val infiniteTransition = rememberInfiniteTransition(label = "heroBubbleLoop")
+    val bubblePhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "heroBubblePhase",
+    )
+    val pulseHalo by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.18f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "heroPulseHalo",
+    )
+
+    val bubbleTint = if (vpnState.isActive) colors.accent else colors.warning
+    val shape = RoundedCornerShape(AurelixMetrics.panelRadius)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surface)
+            .border(
+                width = AurelixMetrics.hairline,
+                color = if (vpnState.isActive) colors.accent.copy(alpha = 0.55f) else colors.rule,
+                shape = shape,
+            ),
+    ) {
+        // Bottom-to-top animated glow + rising bubbles across the entire hero card
+        if (fillLevel > 0.01f) {
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val fillTopY = size.height * (1f - fillLevel)
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            bubbleTint.copy(alpha = 0.10f * fillLevel),
+                            bubbleTint.copy(alpha = 0.22f * fillLevel),
+                        ),
+                        startY = fillTopY,
+                        endY = size.height,
+                    ),
+                )
+                HERO_BUBBLES.forEach { b ->
+                    val progress = (bubblePhase * b.speedMultiplier + b.phaseOffset) % 1f
+                    val y = size.height - (progress * size.height * fillLevel)
+                    val alpha = (1f - progress) * (if (vpnState.isTransitioning) 0.42f else 0.24f) * fillLevel
+                    if (alpha > 0.01f) {
+                        drawCircle(
+                            color = bubbleTint.copy(alpha = alpha),
+                            radius = b.radiusDp.dp.toPx(),
+                            center = Offset(x = size.width * b.xFraction, y = y),
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (vpnState.isTransitioning || vpnState.isActive) {
+                    Box(
+                        modifier = Modifier
+                            .size(116.dp)
+                            .graphicsLayer {
+                                val s = if (vpnState.isTransitioning) pulseHalo else 1.09f
+                                scaleX = s
+                                scaleY = s
+                            }
+                            .clip(CircleShape)
+                            .background(bubbleTint.copy(alpha = if (vpnState.isTransitioning) 0.16f else 0.10f)),
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(116.dp)
+                        .graphicsLayer {
+                            scaleX = buttonScale
+                            scaleY = buttonScale
+                        }
+                        .clip(CircleShape)
+                        .background(buttonContainerColor)
+                        .border(
+                            width = 2.dp,
+                            color = ringColor,
+                            shape = CircleShape,
+                        )
+                        .clickable(enabled = !vpnState.isTransitioning, onClick = onToggleConnect),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PowerSettingsNew,
+                        contentDescription = if (vpnState.isActive) {
+                            stringResource(R.string.vpn_action_disconnect)
+                        } else {
+                            stringResource(R.string.vpn_action_connect)
+                        },
+                        tint = if (vpnState.isActive) colors.accentInk else colors.ink,
+                        modifier = Modifier.size(44.dp),
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(ringColor),
+                )
+                Text(
+                    text = vpnState.localizedStatus(),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
+                )
+            }
+
+            if (connectedState != null) {
+                Text(
+                    text = formatDuration(elapsedSec),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colors.accentText,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun PlanOverviewPanel(
     memberships: List<MembershipSummary>,
@@ -716,9 +895,20 @@ private fun PlanOverviewPanel(
                 onClick = onRefreshConfig,
                 enabled = !isRefreshing && selectedMembership != null,
                 shape = CircleShape,
-                border = BorderStroke(AurelixMetrics.hairline, colors.buttonBorder),
+                border = BorderStroke(
+                    AurelixMetrics.hairline,
+                    if (isRefreshing) colors.accent else colors.buttonBorder,
+                ),
                 modifier = Modifier.heightIn(min = 36.dp),
             ) {
+                if (isRefreshing) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = colors.accentText,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                }
                 Text(
                     text = if (isRefreshing) {
                         stringResource(R.string.plan_refreshing)
@@ -726,7 +916,7 @@ private fun PlanOverviewPanel(
                         stringResource(R.string.plan_refresh_cta)
                     },
                     style = MaterialTheme.typography.labelMedium,
-                    color = colors.ink,
+                    color = if (isRefreshing) colors.accentText else colors.ink,
                 )
             }
         }
@@ -1520,9 +1710,12 @@ private fun DeviceRow(
             )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1531,12 +1724,17 @@ private fun DeviceRow(
                     text = device.deviceName,
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 if (device.isCurrent) {
                     Text(
                         text = stringResource(R.string.devices_current_badge),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.accentText,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -1544,6 +1742,8 @@ private fun DeviceRow(
                 text = "${device.platform.uppercase()} ${device.osVersion} · v${device.appVersion}",
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.inkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (!device.isCurrent) {
@@ -1552,6 +1752,8 @@ private fun DeviceRow(
                     text = stringResource(R.string.devices_unbind_cta),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.danger,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
