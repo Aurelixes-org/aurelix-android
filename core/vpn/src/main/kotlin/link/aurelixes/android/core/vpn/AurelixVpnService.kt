@@ -14,6 +14,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.CoroutineScope
@@ -80,6 +81,61 @@ class AurelixVpnService : VpnService(), VpnTunHost {
 
     override fun findPackageByUid(uid: Int): String =
         runCatching { packageManager.getPackagesForUid(uid)?.firstOrNull().orEmpty() }.getOrDefault("")
+
+    override fun listNetworkInterfaces(): List<HostNetworkInterface> {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return emptyList()
+        val result = mutableListOf<HostNetworkInterface>()
+        val seenNames = mutableSetOf<String>()
+        @Suppress("DEPRECATION")
+        val networks = cm.allNetworks
+        for (network in networks) {
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            val lp = cm.getLinkProperties(network) ?: continue
+            val ifaceName = lp.interfaceName?.takeIf { it.isNotBlank() } ?: continue
+            if (!seenNames.add(ifaceName)) continue
+
+            val netIface = runCatching { NetworkInterface.getByName(ifaceName) }.getOrNull()
+            val index = netIface?.index ?: continue
+            val mtu = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && lp.mtu > 0) {
+                lp.mtu
+            } else {
+                runCatching { netIface.mtu }.getOrDefault(1500)
+            }
+            val addresses = lp.linkAddresses.mapNotNull { la ->
+                val hostAddr = la.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+                "$hostAddr/${la.prefixLength}"
+            }
+            val dnsServers = lp.dnsServers.mapNotNull { it.hostAddress?.substringBefore('%') }
+            val type = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 0
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 2
+                else -> 3
+            }
+            val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            var flags = 0
+            if (runCatching { netIface.isUp }.getOrDefault(true)) flags = flags or 1
+            if (runCatching { netIface.isLoopback }.getOrDefault(false)) flags = flags or 4
+            if (runCatching { netIface.isPointToPoint }.getOrDefault(false)) flags = flags or 8
+            if (runCatching { netIface.supportsMulticast() }.getOrDefault(false)) flags = flags or 16
+
+            result.add(
+                HostNetworkInterface(
+                    index = index,
+                    mtu = mtu,
+                    name = ifaceName,
+                    addresses = addresses,
+                    flags = flags,
+                    type = type,
+                    dnsServers = dnsServers,
+                    metered = metered,
+                ),
+            )
+        }
+        return result
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -190,7 +246,9 @@ class AurelixVpnService : VpnService(), VpnTunHost {
                 updateForegroundNotification(selectedNode)
                 broadcastState()
             } else {
-                val reason = startResult.exceptionOrNull()?.message ?: "kernel_start_failed"
+                val err = startResult.exceptionOrNull()
+                Log.e("AurelixVpnService", "Failed to start sing-box kernel", err)
+                val reason = err?.message?.take(160) ?: "kernel_start_failed"
                 teardownTunnel()
                 currentState = VpnIpcContract.STATE_FAILED
                 broadcastState(errorCode = reason)

@@ -12,7 +12,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import link.aurelixes.android.core.shared.RoutingMode
 
 data class SingBoxLocalOptions(
-    val tunStack: String = "mixed",
+    val tunStack: String = "gvisor",
     val tunMtu: Int = 9000,
     val enableIpv6: Boolean = false,
     val cacheFilePath: String? = null,
@@ -117,7 +117,6 @@ class SingBoxConfigBuilder(
             put("auto_route", JsonPrimitive(true))
             put("strict_route", JsonPrimitive(true))
             put("stack", JsonPrimitive(localOptions.tunStack))
-            put("sniff", JsonPrimitive(true))
         }
 
         return JsonArray(listOf(tunInbound) + nonTunInbounds)

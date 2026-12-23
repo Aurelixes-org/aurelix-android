@@ -40,7 +40,14 @@ fun AppNotice.localizedMessage(): String = when (this) {
     is AppNotice.ServerError -> stringResource(R.string.notice_server_error, httpStatus)
     AppNotice.VpnPermissionDenied -> stringResource(R.string.notice_vpn_permission_denied)
     AppNotice.KernelBinaryMissing -> stringResource(R.string.notice_kernel_binary_missing)
-    is AppNotice.KernelStartFailed -> stringResource(R.string.notice_kernel_start_failed)
+    is AppNotice.KernelStartFailed -> {
+        val code = detailCode
+        if (!code.isNullOrBlank()) {
+            stringResource(R.string.notice_kernel_start_failed_detail, code)
+        } else {
+            stringResource(R.string.notice_kernel_start_failed)
+        }
+    }
     is AppNotice.ConfigValidationFailed -> stringResource(R.string.notice_config_validation_failed)
     is AppNotice.ProfileRefreshed -> stringResource(R.string.notice_profile_refreshed, nodeCount)
     AppNotice.ProfileUnchanged -> stringResource(R.string.notice_profile_unchanged)

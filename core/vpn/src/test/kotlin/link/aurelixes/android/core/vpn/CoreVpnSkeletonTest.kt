@@ -38,7 +38,7 @@ class CoreVpnSkeletonTest {
     fun configBuilderInjectsTunDnsCacheFileAndAppliesRoutingModes() {
         val builder = SingBoxConfigBuilder()
         val options = SingBoxLocalOptions(
-            tunStack = "mixed",
+            tunStack = "gvisor",
             tunMtu = 9000,
             cacheFilePath = "/data/user/0/link.aurelixes.android/files/libbox/cache.db",
         )
@@ -56,7 +56,7 @@ class CoreVpnSkeletonTest {
         assertEquals("tun", tun["type"]!!.jsonPrimitive.content)
         assertTrue(tun["auto_route"]!!.jsonPrimitive.boolean)
         assertTrue(tun["strict_route"]!!.jsonPrimitive.boolean)
-        assertEquals("mixed", tun["stack"]!!.jsonPrimitive.content)
+        assertEquals("gvisor", tun["stack"]!!.jsonPrimitive.content)
 
         val dns = ruleRoot["dns"]!!.jsonObject
         assertEquals("dns_remote", dns["final"]!!.jsonPrimitive.content)

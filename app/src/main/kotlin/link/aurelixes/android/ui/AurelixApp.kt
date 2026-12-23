@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
@@ -66,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
@@ -494,20 +496,7 @@ private fun DashboardScreen(
                 )
             }
 
-            // Plan & Traffic summary card (M1 live data)
-            PlanOverviewPanel(
-                memberships = memberships,
-                selectedMembership = selectedMembership,
-                subscriptionUserInfo = state.profile?.userInfo,
-                extraTrafficPackBytes = signedIn?.accountSummary?.trafficBalance?.balanceBytes ?: 0L,
-                preferEnglish = preferEnglish,
-                isRefreshing = state.isRefreshingProfile,
-                onSelectMembership = onSelectMembership,
-                onRefreshConfig = onRefreshProfile,
-                onOpenPricing = onOpenPricing,
-            )
-
-            // Connection status card with real-time duration timer
+            // Hero VPN toggle switch placed at the very top
             VantagePanel {
                 val connectedState = state.vpnState as? VpnConnectionState.Connected
                 var elapsedSec by remember(connectedState?.connectedAtEpochMs) { mutableLongStateOf(0L) }
@@ -519,71 +508,71 @@ private fun DashboardScreen(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                val ringColor = when (state.vpnState) {
+                    is VpnConnectionState.Connected -> colors.success
+                    is VpnConnectionState.Failed -> colors.danger
+                    VpnConnectionState.Starting,
+                    VpnConnectionState.Reconnecting,
+                    VpnConnectionState.Stopping,
+                    -> colors.warning
+                    VpnConnectionState.Stopped -> colors.buttonBorder
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(116.dp)
+                            .clip(CircleShape)
+                            .background(if (state.vpnState.isActive) colors.accent else colors.surfaceControl)
+                            .border(
+                                width = 2.dp,
+                                color = if (state.vpnState.isActive) colors.success else ringColor,
+                                shape = CircleShape,
+                            )
+                            .clickable(enabled = !state.vpnState.isTransitioning, onClick = onToggleConnect),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PowerSettingsNew,
+                            contentDescription = if (state.vpnState.isActive) {
+                                stringResource(R.string.vpn_action_disconnect)
+                            } else {
+                                stringResource(R.string.vpn_action_connect)
+                            },
+                            tint = if (state.vpnState.isActive) colors.accentInk else colors.ink,
+                            modifier = Modifier.size(44.dp),
+                        )
+                    }
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val statusColor = when (state.vpnState) {
-                            is VpnConnectionState.Connected -> colors.success
-                            is VpnConnectionState.Failed -> colors.danger
-                            VpnConnectionState.Starting,
-                            VpnConnectionState.Reconnecting,
-                            VpnConnectionState.Stopping,
-                            -> colors.warning
-                            VpnConnectionState.Stopped -> colors.inkMuted
-                        }
                         Box(
                             modifier = Modifier
-                                .size(10.dp)
+                                .size(8.dp)
                                 .clip(CircleShape)
-                                .background(statusColor),
+                                .background(ringColor),
                         )
                         Text(
                             text = state.vpnState.localizedStatus(),
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.ink,
                         )
+                        if (connectedState != null) {
+                            Text(
+                                text = "· ${formatDuration(elapsedSec)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.accentText,
+                            )
+                        }
                     }
-                    if (connectedState != null) {
-                        Text(
-                            text = formatDuration(elapsedSec),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.accentText,
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Button(
-                    onClick = onToggleConnect,
-                    enabled = !state.vpnState.isTransitioning,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (state.vpnState.isActive) colors.surfaceControl else colors.accent,
-                        contentColor = if (state.vpnState.isActive) colors.ink else colors.accentInk,
-                    ),
-                    border = if (state.vpnState.isActive) {
-                        BorderStroke(AurelixMetrics.hairline, colors.buttonBorder)
-                    } else {
-                        null
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = AurelixMetrics.minTouchTarget),
-                ) {
-                    Text(
-                        text = if (state.vpnState.isActive) {
-                            stringResource(R.string.vpn_action_disconnect)
-                        } else {
-                            stringResource(R.string.vpn_action_connect)
-                        },
-                    )
                 }
             }
 
@@ -634,9 +623,12 @@ private fun DashboardScreen(
                         .fillMaxWidth()
                         .heightIn(min = AurelixMetrics.minTouchTarget),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Text(
                             text = stringResource(R.string.nodes_section_title),
                             style = MaterialTheme.typography.labelMedium,
@@ -650,19 +642,25 @@ private fun DashboardScreen(
                             },
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (selectedNode != null) {
+                        if (!state.selectedAutoMode && selectedNode != null) {
+                            val measured = state.nodeLatencies[selectedNode.id] ?: selectedNode.latencyMs
                             Text(
-                                text = selectedNode.latencyMs?.let {
-                                    stringResource(R.string.nodes_latency_ms, it)
+                                text = measured?.let {
+                                    if (it < 0) stringResource(R.string.nodes_latency_timeout)
+                                    else stringResource(R.string.nodes_latency_ms, it)
                                 } ?: selectedNode.protocol.uppercase(),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.accentText,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                         Icon(
@@ -673,6 +671,19 @@ private fun DashboardScreen(
                     }
                 }
             }
+
+            // Plan & Traffic summary card
+            PlanOverviewPanel(
+                memberships = memberships,
+                selectedMembership = selectedMembership,
+                subscriptionUserInfo = state.profile?.userInfo,
+                extraTrafficPackBytes = signedIn?.accountSummary?.trafficBalance?.balanceBytes ?: 0L,
+                preferEnglish = preferEnglish,
+                isRefreshing = state.isRefreshingProfile,
+                onSelectMembership = onSelectMembership,
+                onRefreshConfig = onRefreshProfile,
+                onOpenPricing = onOpenPricing,
+            )
         }
     }
 }
@@ -1052,13 +1063,18 @@ private fun NodeRow(
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Text(
                 text = node.displayName,
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = listOfNotNull(
@@ -1141,6 +1157,10 @@ private fun SettingsScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (state.activeNotice != null) {
+                NoticeBanner(notice = state.activeNotice)
+            }
+
             VantagePanel {
                 Text(
                     text = stringResource(R.string.settings_account_section),
@@ -1285,19 +1305,9 @@ private fun SettingsScreen(
 
             VantagePanel {
                 Text(
-                    text = stringResource(R.string.settings_kernel_section),
+                    text = stringResource(R.string.settings_about_section),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.inkMuted,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = if (state.isKernelBundled) {
-                        stringResource(R.string.settings_kernel_available)
-                    } else {
-                        stringResource(R.string.settings_kernel_placeholder)
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.ink,
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
@@ -1461,25 +1471,31 @@ private fun DevicesScreen(
             )
         },
     ) { innerPadding ->
-        if (state.devices.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(text = stringResource(R.string.devices_empty), color = colors.inkMuted)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (state.activeNotice != null) {
+                NoticeBanner(notice = state.activeNotice)
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items(items = state.devices, key = { it.id }) { device ->
-                    DeviceRow(device = device, onUnbind = { onUnbindDevice(device.id) })
+            if (state.devices.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = stringResource(R.string.devices_empty), color = colors.inkMuted)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(items = state.devices, key = { it.id }) { device ->
+                        DeviceRow(device = device, onUnbind = { onUnbindDevice(device.id) })
+                    }
                 }
             }
         }

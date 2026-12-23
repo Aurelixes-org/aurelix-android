@@ -66,9 +66,7 @@
     <string name="settings_theme_system">跟随系统</string>
     <string name="settings_theme_dark">深色</string>
     <string name="settings_theme_light">浅色</string>
-    <string name="settings_kernel_section">内核状态</string>
-    <string name="settings_kernel_available">已内置 libbox.aar</string>
-    <string name="settings_kernel_placeholder">骨架占位模式（未打包 libbox.aar）</string>
+    <string name="settings_about_section">关于</string>
     <string name="settings_version_label">版本</string>
     <string name="settings_devices_entry">设备管理</string>
     <string name="settings_bypass_entry">分应用绕过</string>
@@ -119,7 +117,8 @@
     <string name="notice_subscription_empty">暂未获取到订阅配置。</string>
     <string name="notice_vpn_permission_denied">未授予系统 VPN 权限。</string>
     <string name="notice_kernel_binary_missing">当前构建未包含 sing-box 内核二进制。</string>
-    <string name="notice_kernel_start_failed">启动 VPN 内核失败。</string>
+    <string name="notice_kernel_start_failed">启动 VPN 隧道失败。</string>
+    <string name="notice_kernel_start_failed_detail">启动 VPN 隧道失败（%1$s）。</string>
     <string name="notice_config_validation_failed">订阅配置校验失败。</string>
     <string name="notice_profile_refreshed">订阅已同步（%1$d 个节点）。</string>
     <string name="notice_profile_unchanged">订阅已是最新版本。</string>

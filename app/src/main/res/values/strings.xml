@@ -66,9 +66,7 @@
     <string name="settings_theme_system">System</string>
     <string name="settings_theme_dark">Dark</string>
     <string name="settings_theme_light">Light</string>
-    <string name="settings_kernel_section">Kernel</string>
-    <string name="settings_kernel_available">libbox.aar bundled</string>
-    <string name="settings_kernel_placeholder">Placeholder mode (libbox.aar not bundled)</string>
+    <string name="settings_about_section">About</string>
     <string name="settings_version_label">Version</string>
     <string name="settings_devices_entry">Bound Devices</string>
     <string name="settings_bypass_entry">Per-App Bypass</string>
@@ -119,7 +117,8 @@
     <string name="notice_subscription_empty">No subscription profile is available yet.</string>
     <string name="notice_vpn_permission_denied">VPN permission was not granted.</string>
     <string name="notice_kernel_binary_missing">sing-box kernel binary is not bundled in this build.</string>
-    <string name="notice_kernel_start_failed">Failed to start the VPN kernel.</string>
+    <string name="notice_kernel_start_failed">Failed to start the VPN tunnel.</string>
+    <string name="notice_kernel_start_failed_detail">Failed to start the VPN tunnel (%1$s).</string>
     <string name="notice_config_validation_failed">Subscription configuration could not be validated.</string>
     <string name="notice_profile_refreshed">Subscription synced (%1$d nodes).</string>
     <string name="notice_profile_unchanged">Subscription is already up to date.</string>

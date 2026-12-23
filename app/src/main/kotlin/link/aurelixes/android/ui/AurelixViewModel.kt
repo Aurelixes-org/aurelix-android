@@ -256,9 +256,16 @@ class AurelixViewModel(
         viewModelScope.launch {
             isLoadingDevices.value = true
             try {
+                // Ensure current device is bound to active membership first
                 val membershipId = (authSessionManager.state.value as? AuthSessionState.SignedIn)
-                    ?.selectedMembershipId
-                when (val result = authSessionManager.listDevices(membershipId)) {
+                    ?.selectedMembership?.membershipId
+                if (!membershipId.isNullOrBlank()) {
+                    val bindRes = authSessionManager.bindCurrentDevice(membershipId)
+                    if (bindRes is ServiceResult.Failure && bindRes.notice == AppNotice.DeviceLimitExceeded) {
+                        activeNotice.value = bindRes.notice
+                    }
+                }
+                when (val result = authSessionManager.listDevices(membershipId = null)) {
                     is ServiceResult.Success -> devices.value = result.value
                     is ServiceResult.Failure -> activeNotice.value = result.notice
                 }
@@ -393,6 +400,10 @@ class AurelixViewModel(
         profileManager.loadCached(membership.membershipId, profileName = membership.planName)
         isRefreshingProfile.value = true
         try {
+            val bindResult = authSessionManager.bindCurrentDevice(membership.membershipId)
+            if (bindResult is ServiceResult.Failure && bindResult.notice == AppNotice.DeviceLimitExceeded) {
+                activeNotice.value = bindResult.notice
+            }
             when (
                 val result = profileManager.refreshProfile(
                     membershipId = membership.membershipId,

@@ -6,10 +6,12 @@ import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.NetworkInterface
 import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.Notification
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import java.io.File
@@ -151,7 +153,11 @@ private class LibboxPlatformInterfaceImpl(
         }
 
         if (options.autoRoute) {
-            builder.addDnsServer(options.dnsServerAddress.value)
+            val dnsAddr = runCatching { options.dnsServerAddress.value }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: "172.19.0.2"
+            builder.addDnsServer(dnsAddr)
             val inet4Route = options.inet4RouteAddress
             if (inet4Route.hasNext()) {
                 while (inet4Route.hasNext()) {
@@ -207,7 +213,25 @@ private class LibboxPlatformInterfaceImpl(
         onListenerChanged(null)
     }
 
-    override fun getInterfaces(): NetworkInterfaceIterator? = null
+    override fun getInterfaces(): NetworkInterfaceIterator {
+        val list = tunHost.listNetworkInterfaces().map { hostIface ->
+            NetworkInterface().apply {
+                index = hostIface.index
+                mtu = hostIface.mtu
+                name = hostIface.name
+                addresses = SimpleStringIterator(hostIface.addresses)
+                flags = hostIface.flags
+                type = hostIface.type
+                dnsServer = SimpleStringIterator(hostIface.dnsServers)
+                metered = hostIface.metered
+            }
+        }
+        val iter = list.iterator()
+        return object : NetworkInterfaceIterator {
+            override fun hasNext(): Boolean = iter.hasNext()
+            override fun next(): NetworkInterface = iter.next()
+        }
+    }
 
     override fun underNetworkExtension(): Boolean = false
 
@@ -218,4 +242,13 @@ private class LibboxPlatformInterfaceImpl(
     override fun clearDNSCache() = Unit
 
     override fun sendNotification(notification: Notification) = Unit
+}
+
+private class SimpleStringIterator(items: List<String>) : StringIterator {
+    private val list = items
+    private var cursor = 0
+
+    override fun len(): Int = list.size
+    override fun hasNext(): Boolean = cursor < list.size
+    override fun next(): String = list[cursor++]
 }

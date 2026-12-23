@@ -3,6 +3,17 @@ package link.aurelixes.android.core.vpn
 import android.net.VpnService
 import java.io.File
 
+data class HostNetworkInterface(
+    val index: Int,
+    val mtu: Int,
+    val name: String,
+    val addresses: List<String>,
+    val flags: Int,
+    val type: Int,
+    val dnsServers: List<String>,
+    val metered: Boolean,
+)
+
 /**
  * Host callbacks exposed by [AurelixVpnService] to the `libbox` platform bridge.
  */
@@ -13,6 +24,7 @@ interface VpnTunHost {
     fun protectSocket(fd: Int): Boolean
     fun findUidByPackage(packageName: String): Int
     fun findPackageByUid(uid: Int): String
+    fun listNetworkInterfaces(): List<HostNetworkInterface>
 }
 
 /**
