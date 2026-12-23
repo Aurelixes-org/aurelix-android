@@ -1,0 +1,360 @@
+package link.aurelixes.android.core.vpn
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.VpnService
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import link.aurelixes.android.core.shared.RoutingMode
+import java.io.File
+import java.net.NetworkInterface
+
+/**
+ * Foreground Android [VpnService] running in the isolated `:bg` process.
+ *
+ * Owns the `libbox` kernel lifecycle, `ConnectivityManager.NetworkCallback` default-interface
+ * handoff, `FOREGROUND_SERVICE_TYPE_SPECIAL_USE` persistent notification, and guaranteed clean
+ * teardown on stop/revoke/error.
+ */
+class AurelixVpnService : VpnService(), VpnTunHost {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val kernel: LibboxKernel = LibboxKernelFactory.create()
+
+    @Volatile
+    private var currentState: String = VpnIpcContract.STATE_STOPPED
+
+    @Volatile
+    private var currentRoutingMode: RoutingMode = RoutingMode.RULE
+
+    @Volatile
+    private var currentNodeId: String? = null
+
+    @Volatile
+    private var currentBypassPackages: Set<String> = emptySet()
+
+    @Volatile
+    private var connectedAtEpochMs: Long = 0L
+
+    @Volatile
+    private var notificationTitle: String = "Aurelix"
+
+    @Volatile
+    private var notificationConnectedText: String = "Connected"
+
+    @Volatile
+    private var notificationDisconnectText: String = "Disconnect"
+
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    override val hostPackageName: String
+        get() = packageName
+
+    override val bypassPackages: Set<String>
+        get() = currentBypassPackages
+
+    override fun createVpnBuilder(): Builder = Builder()
+
+    override fun protectSocket(fd: Int): Boolean = protect(fd)
+
+    override fun findUidByPackage(packageName: String): Int =
+        runCatching { packageManager.getApplicationInfo(packageName, 0).uid }.getOrDefault(-1)
+
+    override fun findPackageByUid(uid: Int): String =
+        runCatching { packageManager.getPackagesForUid(uid)?.firstOrNull().orEmpty() }.getOrDefault("")
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureNotificationChannel()
+        val baseDir = File(filesDir, "libbox")
+        kernel.setup(
+            baseDir = baseDir,
+            workingDir = File(baseDir, "working"),
+            tempDir = File(cacheDir, "libbox-tmp"),
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        intent?.getStringExtra(VpnIpcContract.EXTRA_NOTIFICATION_TITLE)?.let { notificationTitle = it }
+        intent?.getStringExtra(VpnIpcContract.EXTRA_NOTIFICATION_CONNECTED_TEXT)?.let {
+            notificationConnectedText = it
+        }
+        intent?.getStringExtra(VpnIpcContract.EXTRA_NOTIFICATION_DISCONNECT_TEXT)?.let {
+            notificationDisconnectText = it
+        }
+
+        when (intent?.action) {
+            VpnIpcContract.ACTION_START,
+            VpnIpcContract.ACTION_RELOAD,
+            -> {
+                val configJson = intent.getStringExtra(VpnIpcContract.EXTRA_CONFIG_JSON).orEmpty()
+                val mode = RoutingMode.fromWireValue(intent.getStringExtra(VpnIpcContract.EXTRA_ROUTING_MODE))
+                val selectedNode = intent.getStringExtra(VpnIpcContract.EXTRA_SELECTED_NODE)
+                currentBypassPackages = intent.getStringArrayListExtra(VpnIpcContract.EXTRA_BYPASS_PACKAGES)
+                    ?.toSet()
+                    .orEmpty()
+                startOrReloadTunnel(configJson = configJson, mode = mode, selectedNode = selectedNode)
+            }
+
+            VpnIpcContract.ACTION_STOP -> {
+                stopTunnelAndService()
+                return START_NOT_STICKY
+            }
+
+            VpnIpcContract.ACTION_SELECT_NODE -> {
+                val groupTag = intent.getStringExtra(VpnIpcContract.EXTRA_GROUP_TAG)
+                    ?: SingBoxConfigBuilder.DEFAULT_PROXY_TAG
+                val nodeId = intent.getStringExtra(VpnIpcContract.EXTRA_SELECTED_NODE).orEmpty()
+                if (nodeId.isNotBlank()) {
+                    serviceScope.launch {
+                        kernel.selectOutbound(groupTag, nodeId)
+                        currentNodeId = nodeId
+                        if (currentState == VpnIpcContract.STATE_CONNECTED) {
+                            updateForegroundNotification(nodeId)
+                            broadcastState()
+                        }
+                    }
+                }
+            }
+
+            VpnIpcContract.ACTION_URL_TEST -> {
+                val groupTag = intent.getStringExtra(VpnIpcContract.EXTRA_GROUP_TAG)
+                    ?: SingBoxConfigBuilder.DEFAULT_PROXY_TAG
+                serviceScope.launch {
+                    val result = kernel.urlTest(groupTag).getOrDefault(emptyMap())
+                    broadcastLatencyResult(result)
+                }
+            }
+
+            VpnIpcContract.ACTION_QUERY_STATE -> {
+                broadcastState()
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onRevoke() {
+        stopTunnelAndService()
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        teardownTunnel()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun startOrReloadTunnel(
+        configJson: String,
+        mode: RoutingMode,
+        selectedNode: String?,
+    ) {
+        currentRoutingMode = mode
+        currentNodeId = selectedNode
+        currentState = VpnIpcContract.STATE_STARTING
+        broadcastState()
+        startForegroundWithNotification(selectedNode)
+
+        if (configJson.isBlank()) {
+            teardownTunnel()
+            currentState = VpnIpcContract.STATE_FAILED
+            broadcastState(errorCode = "empty_config")
+            stopSelf()
+            return
+        }
+
+        serviceScope.launch {
+            registerDefaultNetworkCallback()
+            val startResult = kernel.start(configJson = configJson, tunHost = this@AurelixVpnService)
+            if (startResult.isSuccess) {
+                connectedAtEpochMs = System.currentTimeMillis()
+                currentState = VpnIpcContract.STATE_CONNECTED
+                updateForegroundNotification(selectedNode)
+                broadcastState()
+            } else {
+                val reason = startResult.exceptionOrNull()?.message ?: "kernel_start_failed"
+                teardownTunnel()
+                currentState = VpnIpcContract.STATE_FAILED
+                broadcastState(errorCode = reason)
+                stopSelf()
+            }
+        }
+    }
+
+    private fun stopTunnelAndService() {
+        currentState = VpnIpcContract.STATE_STOPPING
+        broadcastState()
+        teardownTunnel()
+        currentState = VpnIpcContract.STATE_STOPPED
+        connectedAtEpochMs = 0L
+        broadcastState()
+        stopSelf()
+    }
+
+    private fun teardownTunnel() {
+        unregisterDefaultNetworkCallback()
+        runCatching { kernel.stop() }
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+    }
+
+    private fun registerDefaultNetworkCallback() {
+        unregisterDefaultNetworkCallback()
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                notifyInterfaceChanged(cm, network)
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                notifyInterfaceChanged(cm, network, linkProperties)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                notifyInterfaceChanged(cm, network, capabilities = capabilities)
+            }
+
+            override fun onLost(network: Network) {
+                kernel.onDefaultNetworkChanged("", -1, isExpensive = false, isConstrained = false)
+            }
+        }
+        networkCallback = callback
+        runCatching { cm.registerNetworkCallback(request, callback) }
+    }
+
+    private fun notifyInterfaceChanged(
+        cm: ConnectivityManager,
+        network: Network,
+        linkProperties: LinkProperties? = cm.getLinkProperties(network),
+        capabilities: NetworkCapabilities? = cm.getNetworkCapabilities(network),
+    ) {
+        val interfaceName = linkProperties?.interfaceName ?: return
+        val interfaceIndex = runCatching {
+            NetworkInterface.getByName(interfaceName)?.index ?: -1
+        }.getOrDefault(-1)
+        val isExpensive = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
+        val isConstrained = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED) == false
+        kernel.onDefaultNetworkChanged(
+            interfaceName = interfaceName,
+            interfaceIndex = interfaceIndex,
+            isExpensive = isExpensive,
+            isConstrained = isConstrained,
+        )
+    }
+
+    private fun unregisterDefaultNetworkCallback() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(callback) }
+    }
+
+    private fun ensureNotificationChannel() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val channel = NotificationChannel(
+            NOTIFICATION_CHANNEL_ID,
+            notificationTitle,
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun startForegroundWithNotification(activeNode: String?) {
+        val notification = buildNotification(activeNode)
+        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
+    }
+
+    private fun updateForegroundNotification(activeNode: String?) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        manager.notify(NOTIFICATION_ID, buildNotification(activeNode))
+    }
+
+    private fun buildNotification(activeNode: String?): Notification {
+        val stopIntent = Intent(this, AurelixVpnService::class.java).apply {
+            action = VpnIpcContract.ACTION_STOP
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            0,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val contentText = if (!activeNode.isNullOrBlank()) {
+            "$notificationConnectedText · $activeNode"
+        } else {
+            notificationConnectedText
+        }
+
+        return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentTitle(notificationTitle)
+            .setContentText(contentText)
+            .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                notificationDisconnectText,
+                stopPendingIntent,
+            )
+            .build()
+    }
+
+    private fun broadcastState(errorCode: String? = null) {
+        val intent = Intent(VpnIpcContract.ACTION_STATE_CHANGED).apply {
+            setPackage(packageName)
+            putExtra(VpnIpcContract.EXTRA_STATE, currentState)
+            putExtra(VpnIpcContract.EXTRA_ROUTING_MODE, currentRoutingMode.wireValue)
+            putExtra(VpnIpcContract.EXTRA_SELECTED_NODE, currentNodeId)
+            putExtra(VpnIpcContract.EXTRA_CONNECTED_AT_MS, connectedAtEpochMs)
+            if (!errorCode.isNullOrBlank()) {
+                putExtra(VpnIpcContract.EXTRA_ERROR_CODE, errorCode)
+            }
+        }
+        sendBroadcast(intent)
+    }
+
+    private fun broadcastLatencyResult(latencies: Map<String, Int>) {
+        val intent = Intent(VpnIpcContract.ACTION_LATENCY_RESULT).apply {
+            setPackage(packageName)
+            putExtra(VpnIpcContract.EXTRA_LATENCY_MAP_JSON, Json.encodeToString(latencies))
+        }
+        sendBroadcast(intent)
+    }
+
+    companion object {
+        private const val NOTIFICATION_CHANNEL_ID = "aurelix_vpn_status"
+        private const val NOTIFICATION_ID = 1001
+    }
+}

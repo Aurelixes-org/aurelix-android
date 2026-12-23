@@ -6,11 +6,11 @@
 ## Sync Metadata
 
 - **Package**: `@aurelix/contracts@0.1.0`
-- **Source Commit**: `774baec`
-- **Total Schemas**: 293
-- **Client Subset Schemas**: 34
+- **Source Commit**: `650db6b`
+- **Total Schemas**: 294
+- **Client Subset Schemas**: 35
 - **Failed Conversions**: 0
-- **Client Bundle SHA-256**: `559f4303cdc0b0e6…`
+- **Client Bundle SHA-256**: `b0ebc2f39d57a0b3…`
 
 ## Files
 

@@ -1,0 +1,328 @@
+package link.aurelixes.android.core.vpn
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.Json
+import link.aurelixes.android.core.shared.AppNotice
+import link.aurelixes.android.core.shared.RoutingMode
+import link.aurelixes.android.core.shared.VpnConnectionState
+import java.io.File
+
+data class VpnNotificationCopy(
+    val title: String,
+    val connectedText: String,
+    val disconnectText: String,
+)
+
+/**
+ * UI-facing contract for controlling the VPN tunnel lifecycle, routing mode,
+ * hot node switching, and latency (`urlTest`) measurements.
+ */
+interface VpnController {
+    val connectionState: StateFlow<VpnConnectionState>
+    val routingMode: StateFlow<RoutingMode>
+    val nodeLatencies: StateFlow<Map<String, Int>>
+    val isTestingLatency: StateFlow<Boolean>
+
+    suspend fun connect(
+        rawConfigJson: String,
+        selectedNodeId: String?,
+        bypassPackages: Set<String> = emptySet(),
+    )
+    suspend fun disconnect()
+    suspend fun setRoutingMode(mode: RoutingMode)
+    suspend fun setBypassPackages(bypassPackages: Set<String>)
+    suspend fun selectNode(nodeId: String)
+    suspend fun runUrlTest(groupTag: String = SingBoxConfigBuilder.DEFAULT_PROXY_TAG)
+}
+
+/**
+ * Main-process [VpnController] coordinating with the `:bg` [AurelixVpnService] via explicit
+ * package-scoped intents and non-exported broadcast state updates (no polling loops).
+ */
+class AndroidVpnController(
+    context: Context,
+    private val configBuilder: SingBoxConfigBuilder = SingBoxConfigBuilder(),
+    private val notificationCopyProvider: () -> VpnNotificationCopy,
+) : VpnController {
+
+    private val appContext = context.applicationContext
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private val _connectionState = MutableStateFlow<VpnConnectionState>(VpnConnectionState.Stopped)
+    override val connectionState: StateFlow<VpnConnectionState> = _connectionState.asStateFlow()
+
+    private val _routingMode = MutableStateFlow(RoutingMode.RULE)
+    override val routingMode: StateFlow<RoutingMode> = _routingMode.asStateFlow()
+
+    private val _nodeLatencies = MutableStateFlow<Map<String, Int>>(emptyMap())
+    override val nodeLatencies: StateFlow<Map<String, Int>> = _nodeLatencies.asStateFlow()
+
+    private val _isTestingLatency = MutableStateFlow(false)
+    override val isTestingLatency: StateFlow<Boolean> = _isTestingLatency.asStateFlow()
+
+    @Volatile
+    private var lastRawConfigJson: String? = null
+
+    @Volatile
+    private var currentSelectedNodeId: String? = null
+
+    @Volatile
+    private var currentBypassPackages: Set<String> = emptySet()
+
+    private val stateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                VpnIpcContract.ACTION_STATE_CHANGED -> handleStateBroadcast(intent)
+                VpnIpcContract.ACTION_LATENCY_RESULT -> handleLatencyBroadcast(intent)
+            }
+        }
+    }
+
+    init {
+        val filter = IntentFilter().apply {
+            addAction(VpnIpcContract.ACTION_STATE_CHANGED)
+            addAction(VpnIpcContract.ACTION_LATENCY_RESULT)
+        }
+        ContextCompat.registerReceiver(
+            appContext,
+            stateReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    override suspend fun connect(
+        rawConfigJson: String,
+        selectedNodeId: String?,
+        bypassPackages: Set<String>,
+    ) {
+        lastRawConfigJson = rawConfigJson
+        currentSelectedNodeId = selectedNodeId
+        currentBypassPackages = bypassPackages
+        val mode = _routingMode.value
+
+        val cacheFilePath = File(File(appContext.filesDir, "libbox"), "cache.db").absolutePath
+        val builtConfig = configBuilder.build(
+            rawConfigJson = rawConfigJson,
+            routingMode = mode,
+            selectedNodeId = selectedNodeId,
+            localOptions = SingBoxLocalOptions(cacheFilePath = cacheFilePath),
+        )
+        val effectiveJson = builtConfig.getOrElse {
+            _connectionState.value = VpnConnectionState.Failed(
+                AppNotice.ConfigValidationFailed(reasonCode = "invalid_sing_box_json"),
+            )
+            return
+        }
+
+        _connectionState.value = VpnConnectionState.Starting
+        val copy = notificationCopyProvider()
+        val startIntent = Intent(appContext, AurelixVpnService::class.java).apply {
+            action = VpnIpcContract.ACTION_START
+            putExtra(VpnIpcContract.EXTRA_CONFIG_JSON, effectiveJson)
+            putExtra(VpnIpcContract.EXTRA_ROUTING_MODE, mode.wireValue)
+            putExtra(VpnIpcContract.EXTRA_SELECTED_NODE, selectedNodeId)
+            putStringArrayListExtra(VpnIpcContract.EXTRA_BYPASS_PACKAGES, ArrayList(bypassPackages))
+            putExtra(VpnIpcContract.EXTRA_NOTIFICATION_TITLE, copy.title)
+            putExtra(VpnIpcContract.EXTRA_NOTIFICATION_CONNECTED_TEXT, copy.connectedText)
+            putExtra(VpnIpcContract.EXTRA_NOTIFICATION_DISCONNECT_TEXT, copy.disconnectText)
+        }
+        ContextCompat.startForegroundService(appContext, startIntent)
+    }
+
+    override suspend fun disconnect() {
+        _connectionState.value = VpnConnectionState.Stopping
+        val stopIntent = Intent(appContext, AurelixVpnService::class.java).apply {
+            action = VpnIpcContract.ACTION_STOP
+        }
+        appContext.startService(stopIntent)
+    }
+
+    override suspend fun setRoutingMode(mode: RoutingMode) {
+        _routingMode.value = mode
+        val rawConfig = lastRawConfigJson
+        if (_connectionState.value.isActive && rawConfig != null) {
+            connect(
+                rawConfigJson = rawConfig,
+                selectedNodeId = currentSelectedNodeId,
+                bypassPackages = currentBypassPackages,
+            )
+        }
+    }
+
+    override suspend fun setBypassPackages(bypassPackages: Set<String>) {
+        currentBypassPackages = bypassPackages
+        val rawConfig = lastRawConfigJson
+        if (_connectionState.value.isActive && rawConfig != null) {
+            connect(
+                rawConfigJson = rawConfig,
+                selectedNodeId = currentSelectedNodeId,
+                bypassPackages = bypassPackages,
+            )
+        }
+    }
+
+    override suspend fun selectNode(nodeId: String) {
+        currentSelectedNodeId = nodeId
+        if (_connectionState.value.isActive) {
+            val selectIntent = Intent(appContext, AurelixVpnService::class.java).apply {
+                action = VpnIpcContract.ACTION_SELECT_NODE
+                putExtra(VpnIpcContract.EXTRA_GROUP_TAG, SingBoxConfigBuilder.DEFAULT_PROXY_TAG)
+                putExtra(VpnIpcContract.EXTRA_SELECTED_NODE, nodeId)
+            }
+            appContext.startService(selectIntent)
+        }
+    }
+
+    override suspend fun runUrlTest(groupTag: String) {
+        if (!_connectionState.value.isActive) return
+        _isTestingLatency.value = true
+        val intent = Intent(appContext, AurelixVpnService::class.java).apply {
+            action = VpnIpcContract.ACTION_URL_TEST
+            putExtra(VpnIpcContract.EXTRA_GROUP_TAG, groupTag)
+        }
+        appContext.startService(intent)
+    }
+
+    private fun handleStateBroadcast(intent: Intent) {
+        val stateName = intent.getStringExtra(VpnIpcContract.EXTRA_STATE) ?: return
+        val mode = RoutingMode.fromWireValue(intent.getStringExtra(VpnIpcContract.EXTRA_ROUTING_MODE))
+        val selectedNode = intent.getStringExtra(VpnIpcContract.EXTRA_SELECTED_NODE)
+        val connectedAt = intent.getLongExtra(VpnIpcContract.EXTRA_CONNECTED_AT_MS, 0L)
+        val errorCode = intent.getStringExtra(VpnIpcContract.EXTRA_ERROR_CODE)
+
+        _routingMode.value = mode
+        _connectionState.value = when (stateName) {
+            VpnIpcContract.STATE_STARTING -> VpnConnectionState.Starting
+            VpnIpcContract.STATE_CONNECTED -> VpnConnectionState.Connected(
+                activeNodeId = selectedNode,
+                routingMode = mode,
+                connectedAtEpochMs = connectedAt,
+            )
+            VpnIpcContract.STATE_RECONNECTING -> VpnConnectionState.Reconnecting
+            VpnIpcContract.STATE_STOPPING -> VpnConnectionState.Stopping
+            VpnIpcContract.STATE_FAILED -> {
+                val notice = when (errorCode) {
+                    "libbox_binary_missing" -> AppNotice.KernelBinaryMissing
+                    "empty_config" -> AppNotice.SubscriptionEmpty
+                    else -> AppNotice.KernelStartFailed(detailCode = errorCode)
+                }
+                VpnConnectionState.Failed(notice)
+            }
+            else -> VpnConnectionState.Stopped
+        }
+    }
+
+    private fun handleLatencyBroadcast(intent: Intent) {
+        _isTestingLatency.value = false
+        val rawMap = intent.getStringExtra(VpnIpcContract.EXTRA_LATENCY_MAP_JSON) ?: return
+        val parsed = runCatching { json.decodeFromString<Map<String, Int>>(rawMap) }.getOrNull() ?: return
+        _nodeLatencies.value = _nodeLatencies.value + parsed
+    }
+}
+
+/**
+ * Pure Kotlin offline [VpnController] used for JVM unit tests and previews.
+ */
+class StubVpnController(
+    private val configBuilder: SingBoxConfigBuilder = SingBoxConfigBuilder(),
+    private val libboxBridge: LibboxBridge = StubLibboxBridge(),
+    private val clockEpochMs: () -> Long = System::currentTimeMillis,
+) : VpnController {
+
+    private val _connectionState = MutableStateFlow<VpnConnectionState>(VpnConnectionState.Stopped)
+    override val connectionState: StateFlow<VpnConnectionState> = _connectionState.asStateFlow()
+
+    private val _routingMode = MutableStateFlow(RoutingMode.RULE)
+    override val routingMode: StateFlow<RoutingMode> = _routingMode.asStateFlow()
+
+    private val _nodeLatencies = MutableStateFlow<Map<String, Int>>(emptyMap())
+    override val nodeLatencies: StateFlow<Map<String, Int>> = _nodeLatencies.asStateFlow()
+
+    private val _isTestingLatency = MutableStateFlow(false)
+    override val isTestingLatency: StateFlow<Boolean> = _isTestingLatency.asStateFlow()
+
+    @Volatile
+    private var lastRawConfigJson: String? = null
+
+    @Volatile
+    private var currentSelectedNodeId: String? = null
+
+    override suspend fun connect(
+        rawConfigJson: String,
+        selectedNodeId: String?,
+        bypassPackages: Set<String>,
+    ) {
+        _connectionState.value = VpnConnectionState.Starting
+        lastRawConfigJson = rawConfigJson
+        currentSelectedNodeId = selectedNodeId
+
+        val mode = _routingMode.value
+        val builtConfig = configBuilder.build(
+            rawConfigJson = rawConfigJson,
+            routingMode = mode,
+            selectedNodeId = selectedNodeId,
+        )
+        val effectiveJson = builtConfig.getOrElse {
+            _connectionState.value = VpnConnectionState.Failed(
+                AppNotice.ConfigValidationFailed(reasonCode = "invalid_sing_box_json"),
+            )
+            return
+        }
+
+        val startResult = libboxBridge.start(effectiveJson)
+        if (startResult.isFailure) {
+            _connectionState.value = VpnConnectionState.Failed(
+                AppNotice.KernelStartFailed(detailCode = "bridge_start_failed"),
+            )
+            return
+        }
+
+        _connectionState.value = VpnConnectionState.Connected(
+            activeNodeId = selectedNodeId,
+            routingMode = mode,
+            connectedAtEpochMs = clockEpochMs(),
+        )
+    }
+
+    override suspend fun disconnect() {
+        _connectionState.value = VpnConnectionState.Stopping
+        libboxBridge.stop()
+        _connectionState.value = VpnConnectionState.Stopped
+    }
+
+    override suspend fun setRoutingMode(mode: RoutingMode) {
+        _routingMode.value = mode
+        val state = _connectionState.value
+        val rawConfig = lastRawConfigJson
+        if (state is VpnConnectionState.Connected && rawConfig != null) {
+            connect(rawConfigJson = rawConfig, selectedNodeId = currentSelectedNodeId)
+        }
+    }
+
+    override suspend fun setBypassPackages(bypassPackages: Set<String>) = Unit
+
+    override suspend fun selectNode(nodeId: String) {
+        currentSelectedNodeId = nodeId
+        val state = _connectionState.value
+        if (state is VpnConnectionState.Connected) {
+            libboxBridge.selectOutbound(
+                groupTag = SingBoxConfigBuilder.DEFAULT_PROXY_TAG,
+                outboundTag = nodeId,
+            )
+            _connectionState.value = state.copy(activeNodeId = nodeId)
+        }
+    }
+
+    override suspend fun runUrlTest(groupTag: String) {
+        _isTestingLatency.value = true
+        _isTestingLatency.value = false
+    }
+}

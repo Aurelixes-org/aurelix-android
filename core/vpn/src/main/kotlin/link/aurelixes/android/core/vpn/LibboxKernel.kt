@@ -1,0 +1,36 @@
+package link.aurelixes.android.core.vpn
+
+import android.net.VpnService
+import java.io.File
+
+/**
+ * Host callbacks exposed by [AurelixVpnService] to the `libbox` platform bridge.
+ */
+interface VpnTunHost {
+    val hostPackageName: String
+    val bypassPackages: Set<String>
+    fun createVpnBuilder(): VpnService.Builder
+    fun protectSocket(fd: Int): Boolean
+    fun findUidByPackage(packageName: String): Int
+    fun findPackageByUid(uid: Int): String
+}
+
+/**
+ * Internal kernel abstraction implemented by `RealLibboxKernel` (when `libs/libbox.aar`
+ * is present) and `FallbackLibboxKernel` (when building without native `.aar`).
+ */
+interface LibboxKernel {
+    val isNativeKernelAvailable: Boolean
+
+    fun setup(baseDir: File, workingDir: File, tempDir: File)
+    fun start(configJson: String, tunHost: VpnTunHost): Result<Unit>
+    fun stop()
+    fun selectOutbound(groupTag: String, outboundTag: String): Result<Unit>
+    fun urlTest(groupTag: String): Result<Map<String, Int>>
+    fun onDefaultNetworkChanged(
+        interfaceName: String,
+        interfaceIndex: Int,
+        isExpensive: Boolean,
+        isConstrained: Boolean,
+    )
+}

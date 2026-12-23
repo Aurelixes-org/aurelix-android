@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aurelix</string>
+
+    <!-- Auth gate -->
+    <string name="auth_title">登录 Aurelix</string>
+    <string name="auth_subtitle">登录你的 Aurelix 账号以同步订阅配置与节点列表。</string>
+    <string name="auth_email_label">邮箱</string>
+    <string name="auth_password_label">密码</string>
+    <string name="auth_sign_in_cta">登录</string>
+    <string name="auth_oauth_cta">通过浏览器登录（OAuth）</string>
+    <string name="auth_register_cta">还没有账号？前往注册</string>
+    <string name="auth_signing_in">正在登录…</string>
+
+    <!-- Dashboard -->
+    <string name="dashboard_title">Aurelix</string>
+    <string name="plan_section_title">当前套餐</string>
+    <string name="plan_no_active">暂无有效套餐</string>
+    <string name="plan_expires_label">到期时间 %1$s</string>
+    <string name="plan_traffic_usage">%1$s / %2$s</string>
+    <string name="plan_traffic_unlimited">不限流量</string>
+    <string name="plan_traffic_pack_balance">流量包余额：%1$s</string>
+    <string name="plan_devices_usage">已绑定设备：%1$d / %2$d</string>
+    <string name="plan_refresh_cta">刷新配置</string>
+    <string name="plan_refreshing">正在同步…</string>
+    <string name="plan_renew_cta">前往官网续费 / 升级</string>
+
+    <!-- VPN status -->
+    <string name="vpn_state_stopped">未连接</string>
+    <string name="vpn_state_starting">正在连接…</string>
+    <string name="vpn_state_connected">已连接</string>
+    <string name="vpn_state_reconnecting">正在重连…</string>
+    <string name="vpn_state_stopping">正在断开…</string>
+    <string name="vpn_state_failed">连接失败</string>
+    <string name="vpn_action_connect">连接</string>
+    <string name="vpn_action_disconnect">断开连接</string>
+
+    <!-- Routing modes -->
+    <string name="routing_mode_title">路由模式</string>
+    <string name="routing_mode_rule">规则</string>
+    <string name="routing_mode_global">全局</string>
+    <string name="routing_mode_direct">直连</string>
+
+    <!-- Nodes -->
+    <string name="nodes_section_title">当前节点</string>
+    <string name="nodes_screen_title">选择节点</string>
+    <string name="nodes_auto_title">自动选择</string>
+    <string name="nodes_auto_subtitle">自动测速并切换至低延迟节点</string>
+    <string name="nodes_test_latency">一键测速</string>
+    <string name="nodes_testing_latency">测速中…</string>
+    <string name="nodes_latency_timeout">超时</string>
+    <string name="nodes_empty">暂无可用节点</string>
+    <string name="nodes_refresh">刷新订阅</string>
+    <string name="nodes_latency_ms">%1$d ms</string>
+    <string name="nodes_latency_unknown">-- ms</string>
+
+    <!-- Settings -->
+    <string name="settings_title">设置</string>
+    <string name="settings_account_section">账号</string>
+    <string name="settings_appearance_section">外观与语言</string>
+    <string name="settings_language_label">语言</string>
+    <string name="settings_language_system">跟随系统</string>
+    <string name="settings_language_zh">中文</string>
+    <string name="settings_language_en">English</string>
+    <string name="settings_theme_label">主题</string>
+    <string name="settings_theme_system">跟随系统</string>
+    <string name="settings_theme_dark">深色</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_kernel_section">内核状态</string>
+    <string name="settings_kernel_available">已内置 libbox.aar</string>
+    <string name="settings_kernel_placeholder">骨架占位模式（未打包 libbox.aar）</string>
+    <string name="settings_version_label">版本</string>
+    <string name="settings_devices_entry">设备管理</string>
+    <string name="settings_bypass_entry">分应用绕过</string>
+    <string name="settings_bypass_count">已绕过 %1$d 个应用</string>
+    <string name="settings_update_check_cta">检查更新</string>
+    <string name="settings_update_checking">正在检查…</string>
+    <string name="settings_sign_out">退出登录</string>
+    <string name="action_back">返回</string>
+
+    <!-- Device management -->
+    <string name="devices_title">设备管理</string>
+    <string name="devices_current_badge">本机</string>
+    <string name="devices_unbind_cta">解绑</string>
+    <string name="devices_empty">暂无已绑定设备。</string>
+    <string name="devices_manage_cta">前往管理设备</string>
+
+    <!-- Per-app bypass -->
+    <string name="bypass_title">分应用绕过</string>
+    <string name="bypass_search_hint">搜索已安装应用…</string>
+    <string name="bypass_empty">未找到匹配的应用。</string>
+
+    <!-- In-app updater -->
+    <string name="update_banner_title">发现新版本 v%1$s</string>
+    <string name="update_download_cta">下载并安装</string>
+    <string name="update_downloading">正在下载 %1$d%%…</string>
+
+    <!-- Typed AppNotice messages -->
+    <string name="notice_auth_required">请先登录后再继续。</string>
+    <string name="notice_invalid_credentials">邮箱或密码不正确。</string>
+    <string name="notice_invalid_oauth_code">授权码无效或已过期，请重新登录。</string>
+    <string name="notice_pkce_failed">安全校验（PKCE）失败，请重试。</string>
+    <string name="notice_oauth_state_mismatch">登录状态校验失败，请重新发起登录。</string>
+    <string name="notice_invalid_refresh_token">登录状态已过期，请重新登录。</string>
+    <string name="notice_token_reuse_detected">检测到会话异常，为保障安全已退出，请重新登录。</string>
+    <string name="notice_account_disabled">当前账号已被禁用。</string>
+    <string name="notice_client_upgrade_required">请升级 Aurelix 客户端后继续使用（最低版本：%1$s）。</string>
+    <string name="notice_client_upgrade_required_generic">请升级 Aurelix 至最新版本后继续使用。</string>
+    <string name="notice_device_limit_exceeded">当前套餐绑定设备数量已达上限，请解绑闲置设备后重试。</string>
+    <string name="notice_device_not_found">未找到对应的设备记录。</string>
+    <string name="notice_membership_not_found">未找到所选套餐。</string>
+    <string name="notice_membership_inactive">当前套餐未处于有效状态。</string>
+    <string name="notice_subscription_not_found">未找到对应的订阅配置。</string>
+    <string name="notice_subscription_no_ready_nodes">当前套餐暂无可用节点。</string>
+    <string name="notice_invalid_request">请求参数无效。</string>
+    <string name="notice_rate_limited">请求过于频繁，请稍后再试。</string>
+    <string name="notice_network_unavailable">当前网络不可用，请检查网络连接。</string>
+    <string name="notice_server_error">服务暂不可用（HTTP %1$d）。</string>
+    <string name="notice_subscription_empty">暂未获取到订阅配置。</string>
+    <string name="notice_vpn_permission_denied">未授予系统 VPN 权限。</string>
+    <string name="notice_kernel_binary_missing">当前构建未包含 sing-box 内核二进制。</string>
+    <string name="notice_kernel_start_failed">启动 VPN 内核失败。</string>
+    <string name="notice_config_validation_failed">订阅配置校验失败。</string>
+    <string name="notice_profile_refreshed">订阅已同步（%1$d 个节点）。</string>
+    <string name="notice_profile_unchanged">订阅已是最新版本。</string>
+    <string name="notice_signed_in_placeholder">登录成功。</string>
+    <string name="notice_signed_out">已退出登录。</string>
+    <string name="notice_device_removed">设备已解绑。</string>
+    <string name="notice_update_available">发现新版本 v%1$s。</string>
+    <string name="notice_update_up_to_date">当前已是最新版本。</string>
+    <string name="notice_update_checksum_mismatch">安装包 SHA-256 校验失败，已自动删除。</string>
+    <string name="notice_update_failed">检查或下载更新失败，请稍后重试。</string>
+</resources>

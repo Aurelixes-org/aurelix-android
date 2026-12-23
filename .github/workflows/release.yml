@@ -1,0 +1,139 @@
+name: Release Android APK
+
+on:
+  push:
+    branches:
+      - release
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: "Optional release notes for latest.json and GitHub Release"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.version.outputs.should_release }}
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Check version.json change
+        id: version
+        run: |
+          CURRENT_VERSION="$(node -p "require('./version.json').version")"
+          CURRENT_BUILD="$(node -p "require('./version.json').build")"
+          echo "version=$CURRENT_VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$CURRENT_BUILD" >> "$GITHUB_OUTPUT"
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          PREV_VERSION=""
+          if git rev-parse HEAD~1 >/dev/null 2>&1; then
+            PREV_VERSION="$(git show HEAD~1:version.json 2>/dev/null | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.version || '');" || true)"
+          fi
+
+          if [[ "$CURRENT_VERSION" != "$PREV_VERSION" ]]; then
+            echo "Version changed: $PREV_VERSION -> $CURRENT_VERSION"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "version.json.version unchanged ($CURRENT_VERSION); skipping release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-publish:
+    needs: check-version
+    if: needs.check-version.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.check-version.outputs.version }}
+      BUILD: ${{ needs.check-version.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Install Android NDK & build libbox.aar
+        run: |
+          chmod +x gradlew scripts/build-libbox.sh scripts/publish-release-r2.mjs
+          NDK_VERSION="27.2.12479018"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "ndk;$NDK_VERSION"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          go install -v github.com/sagernet/gomobile/cmd/gomobile@v0.1.4
+          go install -v github.com/sagernet/gomobile/cmd/gobind@v0.1.4
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          gomobile init
+          ./scripts/build-libbox.sh --abi arm64-v8a,armeabi-v7a,x86_64
+
+      - name: Run unit tests and publisher self-test
+        run: |
+          ./gradlew testDebugUnitTest --no-daemon
+          node scripts/publish-release-r2.mjs --self-test
+
+      - name: Decode release keystore & assemble signed APKs
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="$RUNNER_TEMP/aurelix-release.keystore"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
+          ./gradlew :app:assembleRelease -PaurelixEnableAbiSplits=true --no-daemon
+
+          ls -la app/build/outputs/apk/release/
+          mkdir -p dist/release
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist/release/Aurelix-${VERSION}-arm64-v8a.apk"
+          cp app/build/outputs/apk/release/app-universal-release.apk "dist/release/Aurelix-${VERSION}-universal.apk"
+          (cd dist/release && sha256sum *.apk > SHA256SUMS.txt)
+
+      - name: Publish APKs & latest.json to Cloudflare R2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
+        run: |
+          node scripts/publish-release-r2.mjs \
+            --version "$VERSION" \
+            --build "$BUILD" \
+            --artifacts-dir dist/release \
+            --notes "$RELEASE_NOTES" \
+            --keep 10
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
+        run: |
+          NOTES="${RELEASE_NOTES:-Aurelix for Android v${VERSION} (build ${BUILD})}"
+          gh release create "v${VERSION}" \
+            "dist/release/Aurelix-${VERSION}-arm64-v8a.apk" \
+            "dist/release/Aurelix-${VERSION}-universal.apk" \
+            "dist/release/SHA256SUMS.txt" \
+            --title "Aurelix for Android v${VERSION}" \
+            --notes "$NOTES"
