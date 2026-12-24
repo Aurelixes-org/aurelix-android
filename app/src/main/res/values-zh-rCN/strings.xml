@@ -87,6 +87,7 @@
     <string name="settings_update_checking">正在检查…</string>
     <string name="settings_sign_out">退出登录</string>
     <string name="action_back">返回</string>
+    <string name="action_dismiss">关闭</string>
     <string name="dialog_cancel">取消</string>
 
     <!-- Device management -->
@@ -143,6 +144,7 @@
     <string name="notice_kernel_start_failed">启动 VPN 隧道失败</string>
     <string name="notice_kernel_start_failed_detail">启动 VPN 隧道失败（%1$s）</string>
     <string name="notice_config_validation_failed">订阅配置校验失败</string>
+    <string name="notice_connect_required_for_latency">请先连接 VPN 后再测速</string>
     <string name="notice_profile_refreshed">订阅已同步（%1$d 个节点）</string>
     <string name="notice_profile_unchanged">订阅已是最新版本</string>
     <string name="notice_signed_in_placeholder">登录成功</string>

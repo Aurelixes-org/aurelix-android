@@ -243,7 +243,11 @@ class AurelixVpnService : VpnService(), VpnTunHost {
                 val groupTag = intent.getStringExtra(VpnIpcContract.EXTRA_GROUP_TAG)
                     ?: SingBoxConfigBuilder.DEFAULT_PROXY_TAG
                 serviceScope.launch {
-                    val result = kernel.urlTest(groupTag).getOrDefault(emptyMap())
+                    val result = kernel.urlTest(groupTag)
+                        .onFailure { err ->
+                            diagnosticLogs.append("WRN", "urlTest($groupTag) failed: ${err.message ?: err.javaClass.simpleName}")
+                        }
+                        .getOrDefault(emptyMap())
                     broadcastLatencyResult(result)
                 }
             }
@@ -290,6 +294,7 @@ class AurelixVpnService : VpnService(), VpnTunHost {
             registerDefaultNetworkCallback()
             val startResult = kernel.start(configJson = configJson, tunHost = this@AurelixVpnService)
             if (startResult.isSuccess) {
+                bindActivePhysicalUnderlyingNetwork()
                 connectedAtEpochMs = System.currentTimeMillis()
                 currentState = VpnIpcContract.STATE_CONNECTED
                 diagnosticLogs.append("VPN", "connected")
@@ -406,6 +411,25 @@ class AurelixVpnService : VpnService(), VpnTunHost {
             isExpensive = isExpensive,
             isConstrained = isConstrained,
         )
+    }
+
+    private fun bindActivePhysicalUnderlyingNetwork() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val candidates = buildList {
+            cm.activeNetwork?.let { add(it) }
+            @Suppress("DEPRECATION")
+            cm.allNetworks.forEach { if (it !in this) add(it) }
+        }
+        val physical = candidates.firstOrNull { net ->
+            val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }
+        if (physical != null) {
+            runCatching { setUnderlyingNetworks(arrayOf(physical)) }
+            val iface = cm.getLinkProperties(physical)?.interfaceName.orEmpty()
+            diagnosticLogs.append("NET", "bound underlying network iface=$iface")
+        }
     }
 
     private fun unregisterDefaultNetworkCallback() {

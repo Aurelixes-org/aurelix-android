@@ -87,6 +87,7 @@
     <string name="settings_update_checking">Checking…</string>
     <string name="settings_sign_out">Sign Out</string>
     <string name="action_back">Back</string>
+    <string name="action_dismiss">Dismiss</string>
     <string name="dialog_cancel">Cancel</string>
 
     <!-- Device management -->
@@ -143,6 +144,7 @@
     <string name="notice_kernel_start_failed">Failed to start the VPN tunnel.</string>
     <string name="notice_kernel_start_failed_detail">Failed to start the VPN tunnel (%1$s).</string>
     <string name="notice_config_validation_failed">Subscription configuration could not be validated.</string>
+    <string name="notice_connect_required_for_latency">Connect VPN first to test latency.</string>
     <string name="notice_profile_refreshed">Subscription synced (%1$d nodes).</string>
     <string name="notice_profile_unchanged">Subscription is already up to date.</string>
     <string name="notice_signed_in_placeholder">Signed in successfully.</string>

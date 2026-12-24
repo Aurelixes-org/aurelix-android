@@ -49,6 +49,7 @@ fun AppNotice.localizedMessage(): String = when (this) {
         }
     }
     is AppNotice.ConfigValidationFailed -> stringResource(R.string.notice_config_validation_failed)
+    AppNotice.ConnectRequiredForLatencyTest -> stringResource(R.string.notice_connect_required_for_latency)
     is AppNotice.ProfileRefreshed -> stringResource(R.string.notice_profile_refreshed, nodeCount)
     AppNotice.ProfileUnchanged -> stringResource(R.string.notice_profile_unchanged)
     AppNotice.SignedInPlaceholder -> stringResource(R.string.notice_signed_in_placeholder)

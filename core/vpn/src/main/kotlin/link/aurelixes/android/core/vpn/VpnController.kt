@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -57,6 +59,8 @@ class AndroidVpnController(
     private val appContext = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true }
     private val diagnosticLogs = VpnDiagnosticLogStore(VpnDiagnosticLogStore.defaultFile(appContext.filesDir))
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val resetLatencyRunnable = Runnable { _isTestingLatency.value = false }
 
     private val _connectionState = MutableStateFlow<VpnConnectionState>(VpnConnectionState.Stopped)
     override val connectionState: StateFlow<VpnConnectionState> = _connectionState.asStateFlow()
@@ -191,6 +195,8 @@ class AndroidVpnController(
     override suspend fun runUrlTest(groupTag: String) {
         if (!_connectionState.value.isActive) return
         _isTestingLatency.value = true
+        mainHandler.removeCallbacks(resetLatencyRunnable)
+        mainHandler.postDelayed(resetLatencyRunnable, URL_TEST_TIMEOUT_MS)
         val intent = Intent(appContext, AurelixVpnService::class.java).apply {
             action = VpnIpcContract.ACTION_URL_TEST
             putExtra(VpnIpcContract.EXTRA_GROUP_TAG, groupTag)
@@ -231,13 +237,22 @@ class AndroidVpnController(
             }
             else -> VpnConnectionState.Stopped
         }
+        if (stateName == VpnIpcContract.STATE_STOPPED || stateName == VpnIpcContract.STATE_FAILED) {
+            mainHandler.removeCallbacks(resetLatencyRunnable)
+            _isTestingLatency.value = false
+        }
     }
 
     private fun handleLatencyBroadcast(intent: Intent) {
+        mainHandler.removeCallbacks(resetLatencyRunnable)
         _isTestingLatency.value = false
         val rawMap = intent.getStringExtra(VpnIpcContract.EXTRA_LATENCY_MAP_JSON) ?: return
         val parsed = runCatching { json.decodeFromString<Map<String, Int>>(rawMap) }.getOrNull() ?: return
         _nodeLatencies.value = _nodeLatencies.value + parsed
+    }
+
+    private companion object {
+        const val URL_TEST_TIMEOUT_MS = 10_000L
     }
 }
 

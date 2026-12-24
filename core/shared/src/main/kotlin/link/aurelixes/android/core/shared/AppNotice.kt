@@ -38,6 +38,7 @@ sealed interface AppNotice {
     data object KernelBinaryMissing : AppNotice
     data class KernelStartFailed(val detailCode: String? = null) : AppNotice
     data class ConfigValidationFailed(val reasonCode: String) : AppNotice
+    data object ConnectRequiredForLatencyTest : AppNotice
 
     // Positive feedback & Updates
     data class ProfileRefreshed(val nodeCount: Int) : AppNotice

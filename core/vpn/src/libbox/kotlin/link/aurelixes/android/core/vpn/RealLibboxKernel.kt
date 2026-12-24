@@ -72,6 +72,7 @@ class RealLibboxKernel : LibboxKernel {
             tempPath = tempDir.absolutePath
             fixAndroidStack = true
             logMaxLines = 300
+            debug = true
         }
         Libbox.setup(options)
     }

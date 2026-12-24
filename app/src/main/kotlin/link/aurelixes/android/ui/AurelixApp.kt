@@ -21,6 +21,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -1282,7 +1284,7 @@ private fun NodesScreen(
                 actions = {
                     TextButton(
                         onClick = onRunLatencyTest,
-                        enabled = !state.isTestingLatency && state.vpnState.isActive,
+                        enabled = !state.isTestingLatency,
                     ) {
                         Text(
                             text = if (state.isTestingLatency) {
@@ -1291,7 +1293,7 @@ private fun NodesScreen(
                                 stringResource(R.string.nodes_test_latency)
                             },
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (state.vpnState.isActive) colors.accentText else colors.inkMuted,
+                            color = if (!state.isTestingLatency && state.vpnState.isActive) colors.accentText else colors.inkSecondary,
                         )
                     }
                     CircularIconAction(
@@ -1330,6 +1332,11 @@ private fun NodesScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (state.activeNotice != null) {
+                    item(key = "NOTICE") {
+                        NoticeBanner(notice = state.activeNotice)
+                    }
+                }
                 item(key = "AUTO") {
                     AutoSelectRow(
                         selected = state.selectedAutoMode,
@@ -2078,7 +2085,19 @@ private fun DevicesScreen(
             if (state.activeNotice != null) {
                 NoticeBanner(notice = state.activeNotice)
             }
-            if (state.devices.isEmpty()) {
+            if (state.isLoadingDevices && state.devices.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = colors.accent,
+                        trackColor = colors.rule,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+            } else if (state.devices.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
@@ -2153,16 +2172,14 @@ private fun DeviceRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (!device.isCurrent) {
-            TextButton(onClick = onUnbind) {
-                Text(
-                    text = stringResource(R.string.devices_unbind_cta),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.danger,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
+        TextButton(onClick = onUnbind) {
+            Text(
+                text = stringResource(R.string.devices_unbind_cta),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.danger,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }
@@ -2466,17 +2483,25 @@ private fun DiagnosticsLogScreen(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 OutlinedButton(
                     onClick = onClear,
                     enabled = logs.isNotEmpty(),
                     shape = CircleShape,
                     border = BorderStroke(AurelixMetrics.hairline, colors.buttonBorder),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = AurelixMetrics.minTouchTarget),
+                        .height(46.dp),
                 ) {
-                    Text(text = stringResource(R.string.diagnostics_clear), color = colors.ink)
+                    Text(
+                        text = stringResource(R.string.diagnostics_clear),
+                        color = colors.ink,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 Button(
                     onClick = { clipboard.setText(AnnotatedString(logs.joinToString("\n"))) },
@@ -2486,11 +2511,17 @@ private fun DiagnosticsLogScreen(
                         containerColor = colors.accent,
                         contentColor = colors.accentInk,
                     ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = AurelixMetrics.minTouchTarget),
+                        .height(46.dp),
                 ) {
-                    Text(text = stringResource(R.string.diagnostics_copy_all))
+                    Text(
+                        text = stringResource(R.string.diagnostics_copy_all),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -2502,6 +2533,7 @@ private fun NoticeBanner(
     notice: AppNotice,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
 ) {
     val colors = AurelixTheme.colors
     val isPositive = when (notice) {
@@ -2512,6 +2544,7 @@ private fun NoticeBanner(
         AppNotice.DeviceRemoved,
         is AppNotice.UpdateAvailable,
         AppNotice.UpdateUpToDate,
+        AppNotice.ConnectRequiredForLatencyTest,
         -> true
         else -> false
     }
@@ -2542,6 +2575,19 @@ private fun NoticeBanner(
                     text = actionLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.accentText,
+                )
+            }
+        }
+        if (onDismiss != null) {
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = stringResource(R.string.action_dismiss),
+                    tint = if (isPositive) colors.info else colors.danger,
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }

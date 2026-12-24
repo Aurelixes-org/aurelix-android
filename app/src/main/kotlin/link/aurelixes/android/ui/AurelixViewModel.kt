@@ -4,6 +4,8 @@ import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -65,6 +67,7 @@ class AurelixViewModel(
 ) : ViewModel() {
 
     private val activeNotice = MutableStateFlow<AppNotice?>(null)
+    private var noticeDismissJob: Job? = null
     private val isRefreshingProfile = MutableStateFlow(false)
     private val selectedAutoMode = MutableStateFlow(tokenStore.readSelectedNodeId().isNullOrBlank())
     private val devices = MutableStateFlow<List<ClientDeviceInfo>>(emptyList())
@@ -154,16 +157,46 @@ class AurelixViewModel(
         checkForUpdates(silent = true)
     }
 
+    fun dismissNotice() {
+        noticeDismissJob?.cancel()
+        noticeDismissJob = null
+        activeNotice.value = null
+    }
+
+    private fun showNotice(notice: AppNotice) {
+        noticeDismissJob?.cancel()
+        activeNotice.value = notice
+        val shouldAutoDismiss = when (notice) {
+            is AppNotice.ProfileRefreshed,
+            AppNotice.ProfileUnchanged,
+            AppNotice.SignedInPlaceholder,
+            AppNotice.SignedOut,
+            AppNotice.DeviceRemoved,
+            AppNotice.UpdateUpToDate,
+            AppNotice.ConnectRequiredForLatencyTest,
+            -> true
+            else -> false
+        }
+        if (shouldAutoDismiss) {
+            noticeDismissJob = viewModelScope.launch {
+                delay(3_000L)
+                if (activeNotice.value == notice) {
+                    activeNotice.value = null
+                }
+            }
+        }
+    }
+
     fun signIn(email: String, password: String) {
         viewModelScope.launch {
-            activeNotice.value = null
+            dismissNotice()
             when (val result = authSessionManager.signInWithPassword(email, password)) {
                 is ServiceResult.Success -> {
-                    activeNotice.value = AppNotice.SignedInPlaceholder
+                    showNotice(AppNotice.SignedInPlaceholder)
                     syncSelectedMembershipProfile(force = true, quiet = false)
                 }
                 is ServiceResult.Failure -> {
-                    activeNotice.value = result.notice
+                    showNotice(result.notice)
                 }
             }
         }
@@ -174,14 +207,14 @@ class AurelixViewModel(
 
     fun handleOAuthCallback(code: String?, state: String?) {
         viewModelScope.launch {
-            activeNotice.value = null
+            dismissNotice()
             when (val result = authSessionManager.completeOAuthCallback(code = code, state = state)) {
                 is ServiceResult.Success -> {
-                    activeNotice.value = AppNotice.SignedInPlaceholder
+                    showNotice(AppNotice.SignedInPlaceholder)
                     syncSelectedMembershipProfile(force = true, quiet = false)
                 }
                 is ServiceResult.Failure -> {
-                    activeNotice.value = result.notice
+                    showNotice(result.notice)
                 }
             }
         }
@@ -212,10 +245,25 @@ class AurelixViewModel(
 
     fun connectVpnAfterPermissionGranted() {
         viewModelScope.launch {
-            activeNotice.value = null
+            dismissNotice()
+            val signedIn = authSessionManager.state.value as? AuthSessionState.SignedIn
+            val membershipId = signedIn?.selectedMembership?.membershipId
+            if (!membershipId.isNullOrBlank()) {
+                val bindResult = authSessionManager.bindCurrentDevice(membershipId)
+                if (bindResult is ServiceResult.Failure) {
+                    val isHardBlock = bindResult.notice == AppNotice.DeviceLimitExceeded ||
+                        bindResult.notice == AppNotice.MembershipInactive ||
+                        bindResult.notice == AppNotice.MembershipNotFound ||
+                        bindResult.notice == AppNotice.AccountDisabled
+                    if (isHardBlock) {
+                        showNotice(bindResult.notice)
+                        return@launch
+                    }
+                }
+            }
             val currentProfile = profileManager.profile.value
             if (currentProfile == null) {
-                activeNotice.value = AppNotice.SubscriptionEmpty
+                showNotice(AppNotice.SubscriptionEmpty)
                 return@launch
             }
             val targetNodeId = if (selectedAutoMode.value) {
@@ -232,7 +280,7 @@ class AurelixViewModel(
     }
 
     fun onVpnPermissionDenied() {
-        activeNotice.value = AppNotice.VpnPermissionDenied
+        showNotice(AppNotice.VpnPermissionDenied)
     }
 
     fun setRoutingMode(mode: RoutingMode) {
@@ -243,6 +291,7 @@ class AurelixViewModel(
     }
 
     fun selectAutoNode() {
+        dismissNotice()
         selectedAutoMode.value = true
         tokenStore.saveSelectedNodeId(null)
         viewModelScope.launch {
@@ -251,6 +300,7 @@ class AurelixViewModel(
     }
 
     fun selectNode(groupId: String, nodeId: String) {
+        dismissNotice()
         selectedAutoMode.value = false
         tokenStore.saveSelectedNodeId(nodeId)
         viewModelScope.launch {
@@ -260,6 +310,10 @@ class AurelixViewModel(
     }
 
     fun runLatencyTest() {
+        if (!vpnController.connectionState.value.isActive) {
+            showNotice(AppNotice.ConnectRequiredForLatencyTest)
+            return
+        }
         viewModelScope.launch {
             vpnController.runUrlTest(SingBoxConfigBuilder.DEFAULT_PROXY_TAG)
         }
@@ -278,18 +332,9 @@ class AurelixViewModel(
         viewModelScope.launch {
             isLoadingDevices.value = true
             try {
-                // Ensure current device is bound to active membership first
-                val membershipId = (authSessionManager.state.value as? AuthSessionState.SignedIn)
-                    ?.selectedMembership?.membershipId
-                if (!membershipId.isNullOrBlank()) {
-                    val bindRes = authSessionManager.bindCurrentDevice(membershipId)
-                    if (bindRes is ServiceResult.Failure && bindRes.notice == AppNotice.DeviceLimitExceeded) {
-                        activeNotice.value = bindRes.notice
-                    }
-                }
                 when (val result = authSessionManager.listDevices(membershipId = null)) {
                     is ServiceResult.Success -> devices.value = result.value
-                    is ServiceResult.Failure -> activeNotice.value = result.notice
+                    is ServiceResult.Failure -> showNotice(result.notice)
                 }
             } finally {
                 isLoadingDevices.value = false
@@ -298,15 +343,19 @@ class AurelixViewModel(
     }
 
     fun unbindDevice(deviceId: String) {
+        val removedCurrent = devices.value.firstOrNull { it.id == deviceId }?.isCurrent == true
         viewModelScope.launch {
             when (val result = authSessionManager.deleteDevice(deviceId)) {
                 is ServiceResult.Success -> {
                     devices.value = devices.value.filterNot { it.id == deviceId }
-                    activeNotice.value = AppNotice.DeviceRemoved
+                    if (removedCurrent && vpnController.connectionState.value.isActive) {
+                        vpnController.disconnect()
+                    }
+                    showNotice(AppNotice.DeviceRemoved)
                     authSessionManager.refreshAccount()
                 }
                 is ServiceResult.Failure -> {
-                    activeNotice.value = result.notice
+                    showNotice(result.notice)
                 }
             }
         }
@@ -335,18 +384,18 @@ class AurelixViewModel(
                     is UpdateCheckResult.UpdateAvailable -> {
                         availableUpdate.value = result.update
                         if (!silent) {
-                            activeNotice.value = AppNotice.UpdateAvailable(result.update.version)
+                            showNotice(AppNotice.UpdateAvailable(result.update.version))
                         }
                     }
                     UpdateCheckResult.UpToDate -> {
                         availableUpdate.value = null
                         if (!silent) {
-                            activeNotice.value = AppNotice.UpdateUpToDate
+                            showNotice(AppNotice.UpdateUpToDate)
                         }
                     }
                     UpdateCheckResult.Failed -> {
                         if (!silent) {
-                            activeNotice.value = AppNotice.UpdateFailed
+                            showNotice(AppNotice.UpdateFailed)
                         }
                     }
                 }
@@ -439,16 +488,16 @@ class AurelixViewModel(
                 is ServiceResult.Success -> {
                     applyPersistedNodeSelection()
                     if (!quiet) {
-                        activeNotice.value = when (val outcome = result.value) {
+                        when (val outcome = result.value) {
                             is ProfileRefreshOutcome.Updated ->
-                                AppNotice.ProfileRefreshed(outcome.profile.totalNodeCount)
+                                showNotice(AppNotice.ProfileRefreshed(outcome.profile.totalNodeCount))
                             is ProfileRefreshOutcome.NotModified ->
-                                AppNotice.ProfileUnchanged
+                                showNotice(AppNotice.ProfileUnchanged)
                         }
                     }
                 }
                 is ServiceResult.Failure -> {
-                    if (!quiet) activeNotice.value = result.notice
+                    if (!quiet) showNotice(result.notice)
                 }
             }
         } finally {
