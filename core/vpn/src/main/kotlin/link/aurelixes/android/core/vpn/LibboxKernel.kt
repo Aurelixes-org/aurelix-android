@@ -12,6 +12,7 @@ data class HostNetworkInterface(
     val flags: Int,
     val type: Int,
     val dnsServers: List<String>,
+    val gateways: List<String> = emptyList(),
     val metered: Boolean,
 )
 

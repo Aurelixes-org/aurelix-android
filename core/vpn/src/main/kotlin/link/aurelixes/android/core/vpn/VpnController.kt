@@ -11,6 +11,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import link.aurelixes.android.core.shared.AppNotice
 import link.aurelixes.android.core.shared.RoutingMode
 import link.aurelixes.android.core.shared.VpnConnectionState
@@ -44,6 +48,7 @@ interface VpnController {
     suspend fun runUrlTest(groupTag: String = SingBoxConfigBuilder.DEFAULT_PROXY_TAG)
     fun readDiagnosticLogs(): List<String> = emptyList()
     fun clearDiagnosticLogs() = Unit
+    fun appendDiagnosticLog(tag: String, message: String) = Unit
 }
 
 /**
@@ -132,6 +137,10 @@ class AndroidVpnController(
 
         val cacheFilePath = File(File(appContext.filesDir, "libbox"), "cache.db").absolutePath
         val localRuleSets = RuleSetAssetExtractor.ensureExtracted(appContext)
+        diagnosticLogs.append(
+            "VPN",
+            "connect requested mode=${mode.wireValue} node=${selectedNodeId ?: "AUTO"} bypass=${bypassPackages.size} ruleSets=${localRuleSets.keys}",
+        )
         val builtConfig = configBuilder.build(
             rawConfigJson = rawConfigJson,
             routingMode = mode,
@@ -142,12 +151,15 @@ class AndroidVpnController(
                 enableInfoLogs = enableDiagnosticLogs,
             ),
         )
-        val effectiveJson = builtConfig.getOrElse {
+        val effectiveJson = builtConfig.getOrElse { err ->
+            diagnosticLogs.append("ERR", "config build failed: ${err.message ?: err.javaClass.simpleName}")
             _connectionState.value = VpnConnectionState.Failed(
                 AppNotice.ConfigValidationFailed(reasonCode = "invalid_sing_box_json"),
             )
             return
         }
+        diagnosticLogs.append("VPN", "config built (${effectiveJson.length} bytes): ${summarizeBuiltConfig(effectiveJson)}")
+        diagnosticLogs.append("VPN", "calling startForegroundService(ACTION_START)")
 
         _connectionState.value = VpnConnectionState.Starting
         mainHandler.removeCallbacks(startTimeoutRunnable)
@@ -167,6 +179,7 @@ class AndroidVpnController(
     }
 
     override suspend fun disconnect() {
+        diagnosticLogs.append("VPN", "disconnect requested")
         mainHandler.removeCallbacks(startTimeoutRunnable)
         _connectionState.value = VpnConnectionState.Stopping
         val stopIntent = Intent(appContext, AurelixVpnService::class.java).apply {
@@ -201,6 +214,7 @@ class AndroidVpnController(
 
     override suspend fun selectNode(nodeId: String) {
         currentSelectedNodeId = nodeId
+        diagnosticLogs.append("VPN", "selectNode($nodeId) active=${_connectionState.value.isActive}")
         if (_connectionState.value.isActive) {
             val selectIntent = Intent(appContext, AurelixVpnService::class.java).apply {
                 action = VpnIpcContract.ACTION_SELECT_NODE
@@ -212,6 +226,7 @@ class AndroidVpnController(
     }
 
     override suspend fun runUrlTest(groupTag: String) {
+        diagnosticLogs.append("VPN", "runUrlTest($groupTag) active=${_connectionState.value.isActive}")
         if (!_connectionState.value.isActive) return
         _isTestingLatency.value = true
         mainHandler.removeCallbacks(resetLatencyRunnable)
@@ -229,12 +244,20 @@ class AndroidVpnController(
         diagnosticLogs.clear()
     }
 
+    override fun appendDiagnosticLog(tag: String, message: String) {
+        diagnosticLogs.append(tag, message)
+    }
+
     private fun handleStateBroadcast(intent: Intent) {
         val stateName = intent.getStringExtra(VpnIpcContract.EXTRA_STATE) ?: return
         val mode = RoutingMode.fromWireValue(intent.getStringExtra(VpnIpcContract.EXTRA_ROUTING_MODE))
         val selectedNode = intent.getStringExtra(VpnIpcContract.EXTRA_SELECTED_NODE)
         val connectedAt = intent.getLongExtra(VpnIpcContract.EXTRA_CONNECTED_AT_MS, 0L)
         val errorCode = intent.getStringExtra(VpnIpcContract.EXTRA_ERROR_CODE)
+        diagnosticLogs.append(
+            "IPC",
+            "state=$stateName mode=${mode.wireValue} node=${selectedNode ?: "AUTO"}${if (!errorCode.isNullOrBlank()) " err=$errorCode" else ""}",
+        )
 
         _routingMode.value = mode
         _connectionState.value = when (stateName) {
@@ -270,8 +293,38 @@ class AndroidVpnController(
         _isTestingLatency.value = false
         val rawMap = intent.getStringExtra(VpnIpcContract.EXTRA_LATENCY_MAP_JSON) ?: return
         val parsed = runCatching { json.decodeFromString<Map<String, Int>>(rawMap) }.getOrNull() ?: return
+        diagnosticLogs.append("IPC", "latencyResult count=${parsed.size} sample=${parsed.entries.take(5).joinToString { "${it.key}=${it.value}ms" }}")
         _nodeLatencies.value = _nodeLatencies.value + parsed
     }
+
+    private fun summarizeBuiltConfig(configJson: String): String = runCatching {
+        val root = json.parseToJsonElement(configJson).jsonObject
+        val dnsObj = root["dns"]?.jsonObject
+        val dnsServers = dnsObj?.get("servers")?.jsonArray?.mapNotNull { elem ->
+            val o = elem as? JsonObject ?: return@mapNotNull null
+            val tag = o["tag"]?.jsonPrimitive?.content ?: "?"
+            val type = o["type"]?.jsonPrimitive?.content ?: "?"
+            val server = o["server"]?.jsonPrimitive?.content
+            val detour = o["detour"]?.jsonPrimitive?.content
+            buildString {
+                append("$tag($type")
+                if (!server.isNullOrBlank()) append(":$server")
+                if (!detour.isNullOrBlank()) append("->$detour")
+                append(")")
+            }
+        }.orEmpty()
+        val dnsFinal = dnsObj?.get("final")?.jsonPrimitive?.content ?: "?"
+        val routeObj = root["route"]?.jsonObject
+        val resolver = routeObj?.get("default_domain_resolver")?.jsonPrimitive?.content ?: "?"
+        val routeFinal = routeObj?.get("final")?.jsonPrimitive?.content ?: "?"
+        val ruleCount = routeObj?.get("rules")?.jsonArray?.size ?: 0
+        val outbounds = root["outbounds"]?.jsonArray
+        val proxyDefault = outbounds?.firstOrNull {
+            (it as? JsonObject)?.get("tag")?.jsonPrimitive?.content == SingBoxConfigBuilder.DEFAULT_PROXY_TAG
+        }?.jsonObject?.get("default")?.jsonPrimitive?.content ?: "?"
+        val logLevel = root["log"]?.jsonObject?.get("level")?.jsonPrimitive?.content ?: "unset"
+        "dns=$dnsServers final=$dnsFinal resolver=$resolver routeFinal=$routeFinal rules=$ruleCount outbounds=${outbounds?.size ?: 0} proxyDefault=$proxyDefault log=$logLevel"
+    }.getOrElse { "summary_error:${it.message}" }
 
     private companion object {
         const val START_TIMEOUT_MS = 15_000L

@@ -1,5 +1,6 @@
 package link.aurelixes.android.core.vpn
 
+import android.util.Log
 import java.io.File
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -27,27 +28,24 @@ class VpnDiagnosticLogStore(
         runCatching {
             logFile.parentFile?.mkdirs()
             val ts = LocalTime.now().format(timeFormatter)
-            val lines = if (logFile.exists()) {
-                logFile.readLines(Charsets.UTF_8).toMutableList()
-            } else {
-                mutableListOf()
+            val payload = buildString {
+                cleaned.forEach { clean ->
+                    runCatching { Log.i("AurelixDiag", "[$tag] $clean") }
+                    append(ts).append(" [").append(tag).append("] ").append(clean).append('\n')
+                }
             }
-            cleaned.forEach { clean ->
-                lines.add("$ts [$tag] $clean")
+            if (logFile.exists() && logFile.length() > MAX_FILE_BYTES) {
+                val tail = logFile.readLines(Charsets.UTF_8).takeLast(MAX_LINES / 2)
+                logFile.writeText(tail.joinToString("\n") + "\n", Charsets.UTF_8)
             }
-            val trimmed = if (lines.size > MAX_LINES) {
-                lines.takeLast(MAX_LINES)
-            } else {
-                lines
-            }
-            logFile.writeText(trimmed.joinToString("\n") + "\n", Charsets.UTF_8)
+            logFile.appendText(payload, Charsets.UTF_8)
         }
     }
 
     @Synchronized
     fun readLines(): List<String> = runCatching {
         if (!logFile.exists()) emptyList()
-        else logFile.readLines(Charsets.UTF_8).filter { it.isNotBlank() }
+        else logFile.readLines(Charsets.UTF_8).filter { it.isNotBlank() }.takeLast(MAX_LINES)
     }.getOrDefault(emptyList())
 
     @Synchronized
@@ -58,7 +56,8 @@ class VpnDiagnosticLogStore(
     }
 
     companion object {
-        const val MAX_LINES = 200
+        const val MAX_LINES = 2000
+        private const val MAX_FILE_BYTES = 512L * 1024L
 
         fun defaultFile(filesDir: File): File = File(File(filesDir, "libbox"), "diagnostics.log")
     }

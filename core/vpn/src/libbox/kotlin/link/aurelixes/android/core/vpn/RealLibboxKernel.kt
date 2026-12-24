@@ -119,10 +119,16 @@ class RealLibboxKernel : LibboxKernel {
         val server = Libbox.newCommandServer(serverHandler, platformInterface)
         server.start()
         commandServerRef.set(server)
+        startLogSubscription(tunHost)
+        tunHost.recordDiagnosticLog("BOX", "CommandServer started, invoking startOrReloadService (config=${configJson.length} bytes)")
 
         server.startOrReloadService(configJson, OverrideOptions())
-        startLogSubscription(tunHost)
-    }.onFailure {
+        tunHost.recordDiagnosticLog("BOX", "startOrReloadService succeeded")
+        if (logClientRef.get() == null) {
+            startLogSubscription(tunHost)
+        }
+    }.onFailure { err ->
+        tunHost.recordDiagnosticLog("ERR", "kernel.start failed: ${err.javaClass.simpleName}: ${err.message}")
         stop()
     }
 
@@ -147,8 +153,14 @@ class RealLibboxKernel : LibboxKernel {
                 statusInterval = 1_000_000_000L
             }
             val handler = object : CommandClientHandler {
-                override fun connected() = Unit
-                override fun disconnected(message: String?) = Unit
+                override fun connected() {
+                    tunHost.recordDiagnosticLog("BOX", "CommandLog stream connected")
+                }
+                override fun disconnected(message: String?) {
+                    if (!message.isNullOrBlank()) {
+                        tunHost.recordDiagnosticLog("BOX", "CommandLog disconnected: $message")
+                    }
+                }
                 override fun setDefaultLogLevel(level: Int) = Unit
                 override fun clearLogs() = Unit
                 override fun writeStatus(message: StatusMessage?) = Unit
@@ -271,7 +283,10 @@ private class LibboxPlatformInterfaceImpl(
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
     override fun autoDetectInterfaceControl(fd: Int) {
-        tunHost.protectSocket(fd)
+        val ok = tunHost.protectSocket(fd)
+        if (!ok) {
+            tunHost.recordDiagnosticLog("WRN", "protectSocket(fd=$fd) returned false")
+        }
     }
 
     override fun openTun(options: TunOptions): Int {
@@ -287,11 +302,13 @@ private class LibboxPlatformInterfaceImpl(
             builder.setMetered(false)
         }
 
+        val addrsLog = mutableListOf<String>()
         var hasInet4 = false
         val inet4Addr = options.inet4Address
         while (inet4Addr.hasNext()) {
             val prefix = inet4Addr.next()
             builder.addAddress(prefix.address(), prefix.prefix())
+            addrsLog.add("${prefix.address()}/${prefix.prefix()}")
             hasInet4 = true
         }
 
@@ -300,9 +317,13 @@ private class LibboxPlatformInterfaceImpl(
         while (inet6Addr.hasNext()) {
             val prefix = inet6Addr.next()
             builder.addAddress(prefix.address(), prefix.prefix())
+            addrsLog.add("${prefix.address()}/${prefix.prefix()}")
             hasInet6 = true
         }
 
+        val dnsLog = mutableListOf<String>()
+        var routeCount = 0
+        var excludeCount = 0
         if (options.autoRoute) {
             var addedDns = false
             val dnsIter = runCatching { options.dnsServerAddress }.getOrNull()
@@ -311,12 +332,14 @@ private class LibboxPlatformInterfaceImpl(
                     val dnsAddr = dnsIter.next()
                     if (dnsAddr.isNotBlank()) {
                         builder.addDnsServer(dnsAddr)
+                        dnsLog.add(dnsAddr)
                         addedDns = true
                     }
                 }
             }
             if (!addedDns) {
                 builder.addDnsServer("172.19.0.2")
+                dnsLog.add("172.19.0.2(fallback)")
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -325,9 +348,11 @@ private class LibboxPlatformInterfaceImpl(
                     while (inet4Route.hasNext()) {
                         val prefix = inet4Route.next()
                         builder.addRoute(IpPrefix(InetAddress.getByName(prefix.address()), prefix.prefix()))
+                        routeCount++
                     }
                 } else if (hasInet4) {
                     builder.addRoute("0.0.0.0", 0)
+                    routeCount++
                 }
 
                 val inet6Route = options.inet6RouteAddress
@@ -335,21 +360,25 @@ private class LibboxPlatformInterfaceImpl(
                     while (inet6Route.hasNext()) {
                         val prefix = inet6Route.next()
                         builder.addRoute(IpPrefix(InetAddress.getByName(prefix.address()), prefix.prefix()))
+                        routeCount++
                     }
                 } else if (hasInet6) {
                     builder.addRoute("::", 0)
+                    routeCount++
                 }
 
                 val inet4Exclude = options.inet4RouteExcludeAddress
                 while (inet4Exclude.hasNext()) {
                     val prefix = inet4Exclude.next()
                     builder.excludeRoute(IpPrefix(InetAddress.getByName(prefix.address()), prefix.prefix()))
+                    excludeCount++
                 }
 
                 val inet6Exclude = options.inet6RouteExcludeAddress
                 while (inet6Exclude.hasNext()) {
                     val prefix = inet6Exclude.next()
                     builder.excludeRoute(IpPrefix(InetAddress.getByName(prefix.address()), prefix.prefix()))
+                    excludeCount++
                 }
             } else {
                 var addedV4 = false
@@ -358,15 +387,18 @@ private class LibboxPlatformInterfaceImpl(
                     val prefix = inet4Range.next()
                     builder.addRoute(prefix.address(), prefix.prefix())
                     addedV4 = true
+                    routeCount++
                 }
                 if (!addedV4 && hasInet4) {
                     builder.addRoute("0.0.0.0", 0)
+                    routeCount++
                 }
 
                 val inet6Range = options.inet6RouteRange
                 while (inet6Range.hasNext()) {
                     val prefix = inet6Range.next()
                     builder.addRoute(prefix.address(), prefix.prefix())
+                    routeCount++
                 }
             }
         }
@@ -381,7 +413,10 @@ private class LibboxPlatformInterfaceImpl(
 
         val pfd = builder.establish() ?: error("VpnService.Builder.establish() returned null")
         onTunEstablished(pfd)
-        tunHost.recordDiagnosticLog("TUN", "openTun fd=${pfd.fd} mtu=${options.mtu} autoRoute=${options.autoRoute}")
+        tunHost.recordDiagnosticLog(
+            "TUN",
+            "openTun fd=${pfd.fd} mtu=${options.mtu} addr=$addrsLog dns=$dnsLog routes=$routeCount excludes=$excludeCount autoRoute=${options.autoRoute} strict=${options.strictRoute}",
+        )
         return pfd.fd
     }
 
@@ -414,7 +449,12 @@ private class LibboxPlatformInterfaceImpl(
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator {
-        val list = tunHost.listNetworkInterfaces().map { hostIface ->
+        val raw = tunHost.listNetworkInterfaces()
+        tunHost.recordDiagnosticLog(
+            "NET",
+            "getInterfaces count=${raw.size} ifaces=${raw.joinToString { "${it.name}(idx=${it.index},flags=${it.flags},gw=${it.gateways},dns=${it.dnsServers})" }}",
+        )
+        val list = raw.map { hostIface ->
             NetworkInterface().apply {
                 index = hostIface.index
                 mtu = hostIface.mtu
@@ -423,6 +463,7 @@ private class LibboxPlatformInterfaceImpl(
                 flags = hostIface.flags
                 type = hostIface.type
                 dnsServer = SimpleStringIterator(hostIface.dnsServers)
+                gateway = SimpleStringIterator(hostIface.gateways)
                 metered = hostIface.metered
             }
         }
@@ -492,23 +533,34 @@ private class AndroidLocalDNSTransport(
             error("raw DNS exchange requires Android 10+")
         }
         val network = tunHost.activePhysicalNetwork()
+        if (network == null) {
+            tunHost.recordDiagnosticLog("DNS", "rawQuery failed: activePhysicalNetwork is null")
+            error("missing default interface")
+        }
         val signal = CancellationSignal()
-        ctx.onCancel(Func { signal.cancel() })
-
         val latch = CountDownLatch(1)
         val errorRef = AtomicReference<Throwable?>(null)
+        ctx.onCancel(
+            Func {
+                tunHost.recordDiagnosticLog("DNS", "rawQuery canceled by sing-box")
+                signal.cancel()
+                latch.countDown()
+            },
+        )
 
         DnsResolver.getInstance().rawQuery(
             network,
             message,
-            DnsResolver.FLAG_EMPTY,
+            DnsResolver.FLAG_NO_RETRY,
             dnsExecutor,
             signal,
             object : DnsResolver.Callback<ByteArray> {
                 override fun onAnswer(answer: ByteArray, rcode: Int) {
                     if (rcode == 0) {
+                        tunHost.recordDiagnosticLog("DNS", "rawQuery ok (${answer.size} bytes)")
                         ctx.rawSuccess(answer)
                     } else {
+                        tunHost.recordDiagnosticLog("DNS", "rawQuery rcode=$rcode")
                         ctx.errorCode(rcode)
                     }
                     latch.countDown()
@@ -516,6 +568,7 @@ private class AndroidLocalDNSTransport(
 
                 override fun onError(error: DnsResolver.DnsException) {
                     val cause = error.cause
+                    tunHost.recordDiagnosticLog("DNS", "rawQuery error=${error.message ?: cause?.message ?: error.javaClass.simpleName}")
                     if (cause is ErrnoException) {
                         ctx.errnoCode(cause.errno)
                     } else {
@@ -528,6 +581,7 @@ private class AndroidLocalDNSTransport(
 
         if (!latch.await(10, TimeUnit.SECONDS)) {
             signal.cancel()
+            tunHost.recordDiagnosticLog("DNS", "rawQuery timed out (10s)")
             error("local DNS query timed out")
         }
         errorRef.get()?.let { throw it }
@@ -536,17 +590,24 @@ private class AndroidLocalDNSTransport(
     override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
         val cleanDomain = domain.trimEnd('.')
         val physicalNetwork = tunHost.activePhysicalNetwork()
-        val addresses = if (physicalNetwork != null) {
-            physicalNetwork.getAllByName(cleanDomain)
-        } else {
-            InetAddress.getAllByName(cleanDomain)
+        val addresses = try {
+            if (physicalNetwork != null) {
+                physicalNetwork.getAllByName(cleanDomain)
+            } else {
+                InetAddress.getAllByName(cleanDomain)
+            }
+        } catch (err: Exception) {
+            tunHost.recordDiagnosticLog("DNS", "lookup($cleanDomain, $network) failed: ${err.message}")
+            throw err
         }
         val filtered = when (network) {
             "ip4" -> addresses.filterIsInstance<Inet4Address>()
             "ip6" -> addresses.filterIsInstance<Inet6Address>()
             else -> addresses.toList()
         }
-        ctx.success(filtered.mapNotNull { it.hostAddress }.joinToString("\n"))
+        val resolved = filtered.mapNotNull { it.hostAddress }
+        tunHost.recordDiagnosticLog("DNS", "lookup($cleanDomain, $network) -> $resolved")
+        ctx.success(resolved.joinToString("\n"))
     }
 }
 

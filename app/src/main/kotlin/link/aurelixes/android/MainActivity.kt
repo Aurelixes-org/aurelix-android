@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
+        viewModel.logUiEvent("vpnPermissionResult resultCode=${result.resultCode}")
         if (result.resultCode == RESULT_OK) {
             viewModel.connectVpnAfterPermissionGranted()
         } else {
@@ -43,7 +44,8 @@ class MainActivity : ComponentActivity() {
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) {
+    ) { granted ->
+        viewModel.logUiEvent("notificationPermissionResult granted=$granted")
         proceedWithVpnPrepare()
     }
 
@@ -86,13 +88,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleToggleVpnRequest() {
-        if (viewModel.isVpnActiveOrStarting()) {
+        val activeOrStarting = viewModel.isVpnActiveOrStarting()
+        viewModel.logUiEvent("tap toggleVpn activeOrStarting=$activeOrStarting")
+        if (activeOrStarting) {
             viewModel.disconnectVpn()
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
+            viewModel.logUiEvent("requesting POST_NOTIFICATIONS permission")
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             proceedWithVpnPrepare()
@@ -102,8 +107,10 @@ class MainActivity : ComponentActivity() {
     private fun proceedWithVpnPrepare() {
         val prepareIntent = VpnService.prepare(this)
         if (prepareIntent != null) {
+            viewModel.logUiEvent("VpnService.prepare returned consent intent")
             vpnPermissionLauncher.launch(prepareIntent)
         } else {
+            viewModel.logUiEvent("VpnService.prepare already granted -> connect")
             viewModel.connectVpnAfterPermissionGranted()
         }
     }

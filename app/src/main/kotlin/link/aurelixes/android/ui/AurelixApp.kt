@@ -2327,6 +2327,10 @@ private fun DiagnosticsLogScreen(
     val colors = AurelixTheme.colors
     val clipboard = LocalClipboardManager.current
 
+    LaunchedEffect(Unit) {
+        onRefresh()
+    }
+
     Scaffold(
         containerColor = colors.canvas,
         topBar = {

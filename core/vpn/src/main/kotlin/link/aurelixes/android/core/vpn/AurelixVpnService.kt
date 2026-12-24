@@ -146,13 +146,11 @@ class AurelixVpnService : VpnService(), VpnTunHost {
             val index = sysIfaces.firstOrNull { it.name == ifaceName }?.index
                 ?: runCatching { NetworkInterface.getByName(ifaceName)?.index }.getOrNull()
                 ?: continue
-            val isExpensive = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            val isConstrained = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED)
             return DefaultNetworkSnapshot(
                 interfaceName = ifaceName,
                 interfaceIndex = index,
-                isExpensive = isExpensive,
-                isConstrained = isConstrained,
+                isExpensive = false,
+                isConstrained = false,
             )
         }
         return null
@@ -188,6 +186,11 @@ class AurelixVpnService : VpnService(), VpnTunHost {
                 "$hostAddr/${la.prefixLength}"
             }
             val dnsServers = lp.dnsServers.mapNotNull { it.hostAddress?.substringBefore('%') }
+            val gateways = lp.routes
+                .filter { it.destination.prefixLength == 0 }
+                .mapNotNull { it.gateway }
+                .filterNot { it.isAnyLocalAddress }
+                .mapNotNull { it.hostAddress?.substringBefore('%') }
             val type = when {
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 0
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
@@ -196,7 +199,11 @@ class AurelixVpnService : VpnService(), VpnTunHost {
             }
             val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             var flags = 0
-            if (runCatching { netIface.isUp }.getOrDefault(true)) flags = flags or OsConstants.IFF_UP
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                flags = flags or OsConstants.IFF_UP or OsConstants.IFF_RUNNING
+            } else if (runCatching { netIface.isUp }.getOrDefault(false)) {
+                flags = flags or OsConstants.IFF_UP
+            }
             if (runCatching { netIface.isLoopback }.getOrDefault(false)) flags = flags or OsConstants.IFF_LOOPBACK
             if (runCatching { netIface.isPointToPoint }.getOrDefault(false)) flags = flags or OsConstants.IFF_POINTOPOINT
             if (runCatching { netIface.supportsMulticast() }.getOrDefault(false)) flags = flags or OsConstants.IFF_MULTICAST
@@ -210,6 +217,7 @@ class AurelixVpnService : VpnService(), VpnTunHost {
                     flags = flags,
                     type = type,
                     dnsServers = dnsServers,
+                    gateways = gateways,
                     metered = metered,
                 ),
             )
@@ -221,6 +229,7 @@ class AurelixVpnService : VpnService(), VpnTunHost {
         super.onCreate()
         ensureNotificationChannel()
         val baseDir = File(filesDir, "libbox")
+        diagnosticLogs.append("SVC", "onCreate kernelAvailable=${kernel.isNativeKernelAvailable}")
         kernel.setup(
             baseDir = baseDir,
             workingDir = File(baseDir, "working"),
@@ -237,6 +246,7 @@ class AurelixVpnService : VpnService(), VpnTunHost {
             notificationDisconnectText = it
         }
 
+        diagnosticLogs.append("SVC", "onStartCommand action=${intent?.action ?: "null"} startId=$startId")
         when (intent?.action) {
             VpnIpcContract.ACTION_START,
             VpnIpcContract.ACTION_RELOAD,
@@ -261,7 +271,8 @@ class AurelixVpnService : VpnService(), VpnTunHost {
                 val nodeId = intent.getStringExtra(VpnIpcContract.EXTRA_SELECTED_NODE).orEmpty()
                 if (nodeId.isNotBlank()) {
                     serviceScope.launch {
-                        kernel.selectOutbound(groupTag, nodeId)
+                        val res = kernel.selectOutbound(groupTag, nodeId)
+                        diagnosticLogs.append("SVC", "selectOutbound($groupTag -> $nodeId) ok=${res.isSuccess}${res.exceptionOrNull()?.let { " err=${it.message}" } ?: ""}")
                         currentNodeId = nodeId
                         if (currentState == VpnIpcContract.STATE_CONNECTED) {
                             updateForegroundNotification(nodeId)
@@ -275,11 +286,13 @@ class AurelixVpnService : VpnService(), VpnTunHost {
                 val groupTag = intent.getStringExtra(VpnIpcContract.EXTRA_GROUP_TAG)
                     ?: SingBoxConfigBuilder.DEFAULT_PROXY_TAG
                 serviceScope.launch {
+                    diagnosticLogs.append("SVC", "urlTest($groupTag) started")
                     val result = kernel.urlTest(groupTag)
                         .onFailure { err ->
                             diagnosticLogs.append("WRN", "urlTest($groupTag) failed: ${err.message ?: err.javaClass.simpleName}")
                         }
                         .getOrDefault(emptyMap())
+                    diagnosticLogs.append("SVC", "urlTest($groupTag) finished count=${result.size}")
                     broadcastLatencyResult(result)
                 }
             }
@@ -292,11 +305,13 @@ class AurelixVpnService : VpnService(), VpnTunHost {
     }
 
     override fun onRevoke() {
+        diagnosticLogs.append("SVC", "onRevoke called by Android system")
         stopTunnelAndService()
         super.onRevoke()
     }
 
     override fun onDestroy() {
+        diagnosticLogs.append("SVC", "onDestroy")
         teardownTunnel()
         serviceScope.cancel()
         super.onDestroy()
@@ -383,6 +398,7 @@ class AurelixVpnService : VpnService(), VpnTunHost {
     }
 
     private fun teardownTunnel() {
+        diagnosticLogs.append("SVC", "teardownTunnel start")
         unregisterDefaultNetworkCallback()
         lastNotifiedNetwork = null
         currentPhysicalNetwork = null
@@ -390,6 +406,7 @@ class AurelixVpnService : VpnService(), VpnTunHost {
         runCatching {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }
+        diagnosticLogs.append("SVC", "teardownTunnel done")
     }
 
     private fun registerDefaultNetworkCallback() {
@@ -468,13 +485,11 @@ class AurelixVpnService : VpnService(), VpnTunHost {
             ?: return
         if (interfaceIndex <= 0) return
 
-        val isExpensive = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
-        val isConstrained = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED) == false
         val snapshot = DefaultNetworkSnapshot(
             interfaceName = interfaceName,
             interfaceIndex = interfaceIndex,
-            isExpensive = isExpensive,
-            isConstrained = isConstrained,
+            isExpensive = false,
+            isConstrained = false,
         )
         currentPhysicalNetwork = network
         if (snapshot == lastNotifiedNetwork) {
@@ -482,14 +497,14 @@ class AurelixVpnService : VpnService(), VpnTunHost {
         }
         lastNotifiedNetwork = snapshot
 
-        runCatching { setUnderlyingNetworks(arrayOf(network)) }
-        diagnosticLogs.append("NET", "default iface=$interfaceName idx=$interfaceIndex")
+        val dns = linkProperties?.dnsServers?.mapNotNull { it.hostAddress?.substringBefore('%') }.orEmpty()
+        diagnosticLogs.append("NET", "default iface=$interfaceName idx=$interfaceIndex dns=$dns")
 
         kernel.onDefaultNetworkChanged(
             interfaceName = interfaceName,
             interfaceIndex = interfaceIndex,
-            isExpensive = isExpensive,
-            isConstrained = isConstrained,
+            isExpensive = false,
+            isConstrained = false,
         )
     }
 
@@ -498,9 +513,12 @@ class AurelixVpnService : VpnService(), VpnTunHost {
         val physical = activePhysicalNetwork()
         if (physical != null) {
             currentPhysicalNetwork = physical
-            runCatching { setUnderlyingNetworks(arrayOf(physical)) }
-            val iface = cm.getLinkProperties(physical)?.interfaceName.orEmpty()
-            diagnosticLogs.append("NET", "bound underlying network iface=$iface")
+            val lp = cm.getLinkProperties(physical)
+            val iface = lp?.interfaceName.orEmpty()
+            val dns = lp?.dnsServers?.mapNotNull { it.hostAddress?.substringBefore('%') }.orEmpty()
+            diagnosticLogs.append("NET", "physical network iface=$iface dns=$dns")
+        } else {
+            diagnosticLogs.append("WRN", "no active physical network found before kernel.start")
         }
     }
 

@@ -145,16 +145,33 @@ class AurelixViewModel(
     )
 
     init {
+        vpnController.appendDiagnosticLog(
+            "APP",
+            "launch v${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE}) api=${Build.VERSION.SDK_INT} abi=${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()} kernelBundled=$isKernelBundled",
+        )
         viewModelScope.launch {
             loadStoredRoutingMode()?.let { storedMode ->
                 vpnController.setRoutingMode(storedMode)
             }
             val restored = authSessionManager.restoreSession()
-            if (restored is ServiceResult.Success && restored.value != null) {
-                syncSelectedMembershipProfile(force = false, quiet = true)
+            when (restored) {
+                is ServiceResult.Success -> {
+                    val account = restored.value
+                    vpnController.appendDiagnosticLog("APP", "restoreSession ok signedIn=${account != null}")
+                    if (account != null) {
+                        syncSelectedMembershipProfile(force = false, quiet = true)
+                    }
+                }
+                is ServiceResult.Failure -> {
+                    vpnController.appendDiagnosticLog("APP", "restoreSession failed notice=${restored.notice}")
+                }
             }
         }
         checkForUpdates(silent = true)
+    }
+
+    fun logUiEvent(message: String) {
+        vpnController.appendDiagnosticLog("UI", message)
     }
 
     fun dismissNotice() {
@@ -190,30 +207,38 @@ class AurelixViewModel(
     fun signIn(email: String, password: String) {
         viewModelScope.launch {
             dismissNotice()
+            vpnController.appendDiagnosticLog("APP", "signInWithPassword start")
             when (val result = authSessionManager.signInWithPassword(email, password)) {
                 is ServiceResult.Success -> {
+                    vpnController.appendDiagnosticLog("APP", "signInWithPassword ok")
                     showNotice(AppNotice.SignedInPlaceholder)
                     syncSelectedMembershipProfile(force = true, quiet = false)
                 }
                 is ServiceResult.Failure -> {
+                    vpnController.appendDiagnosticLog("APP", "signInWithPassword failed notice=${result.notice}")
                     showNotice(result.notice)
                 }
             }
         }
     }
 
-    fun createOAuthAuthorizeUrl(provider: String? = null): String =
-        authSessionManager.startOAuthSession(provider = provider)
+    fun createOAuthAuthorizeUrl(provider: String? = null): String {
+        vpnController.appendDiagnosticLog("UI", "tap OAuth signIn provider=${provider ?: "default"}")
+        return authSessionManager.startOAuthSession(provider = provider)
+    }
 
     fun handleOAuthCallback(code: String?, state: String?) {
+        vpnController.appendDiagnosticLog("UI", "OAuth callback received hasCode=${!code.isNullOrBlank()} hasState=${!state.isNullOrBlank()}")
         viewModelScope.launch {
             dismissNotice()
             when (val result = authSessionManager.completeOAuthCallback(code = code, state = state)) {
                 is ServiceResult.Success -> {
+                    vpnController.appendDiagnosticLog("APP", "OAuth callback exchange ok")
                     showNotice(AppNotice.SignedInPlaceholder)
                     syncSelectedMembershipProfile(force = true, quiet = false)
                 }
                 is ServiceResult.Failure -> {
+                    vpnController.appendDiagnosticLog("APP", "OAuth callback failed notice=${result.notice}")
                     showNotice(result.notice)
                 }
             }
@@ -221,6 +246,7 @@ class AurelixViewModel(
     }
 
     fun selectMembership(membershipId: String) {
+        vpnController.appendDiagnosticLog("UI", "tap selectMembership id=$membershipId")
         authSessionManager.selectMembership(membershipId)
         viewModelScope.launch {
             syncSelectedMembershipProfile(force = false, quiet = false)
@@ -228,6 +254,7 @@ class AurelixViewModel(
     }
 
     fun refreshProfile(force: Boolean = false) {
+        vpnController.appendDiagnosticLog("UI", "tap refreshProfile force=$force")
         viewModelScope.launch {
             authSessionManager.refreshAccount()
             syncSelectedMembershipProfile(force = force, quiet = false)
@@ -242,6 +269,7 @@ class AurelixViewModel(
     }
 
     fun disconnectVpn() {
+        vpnController.appendDiagnosticLog("UI", "tap disconnectVpn currentState=${vpnController.connectionState.value}")
         viewModelScope.launch {
             activeNotice.value = null
             vpnController.disconnect()
@@ -251,11 +279,13 @@ class AurelixViewModel(
     fun connectVpnAfterPermissionGranted() {
         viewModelScope.launch {
             dismissNotice()
+            vpnController.appendDiagnosticLog("APP", "connectVpn tapped (autoMode=${selectedAutoMode.value})")
             val signedIn = authSessionManager.state.value as? AuthSessionState.SignedIn
             val membershipId = signedIn?.selectedMembership?.membershipId
             if (!membershipId.isNullOrBlank()) {
                 val bindResult = authSessionManager.bindCurrentDevice(membershipId)
                 if (bindResult is ServiceResult.Failure) {
+                    vpnController.appendDiagnosticLog("APP", "bindCurrentDevice failed notice=${bindResult.notice}")
                     val isHardBlock = bindResult.notice == AppNotice.DeviceLimitExceeded ||
                         bindResult.notice == AppNotice.MembershipInactive ||
                         bindResult.notice == AppNotice.MembershipNotFound ||
@@ -264,10 +294,13 @@ class AurelixViewModel(
                         showNotice(bindResult.notice)
                         return@launch
                     }
+                } else {
+                    vpnController.appendDiagnosticLog("APP", "bindCurrentDevice ok")
                 }
             }
             val currentProfile = profileManager.profile.value
             if (currentProfile == null) {
+                vpnController.appendDiagnosticLog("ERR", "connect aborted: subscription profile is null")
                 showNotice(AppNotice.SubscriptionEmpty)
                 return@launch
             }
@@ -285,10 +318,12 @@ class AurelixViewModel(
     }
 
     fun onVpnPermissionDenied() {
+        vpnController.appendDiagnosticLog("WRN", "VPN permission denied by user")
         showNotice(AppNotice.VpnPermissionDenied)
     }
 
     fun setRoutingMode(mode: RoutingMode) {
+        vpnController.appendDiagnosticLog("UI", "tap setRoutingMode mode=${mode.wireValue}")
         tokenStore.saveRoutingModeName(mode.name)
         viewModelScope.launch {
             vpnController.setRoutingMode(mode)
@@ -296,6 +331,7 @@ class AurelixViewModel(
     }
 
     fun selectAutoNode() {
+        vpnController.appendDiagnosticLog("UI", "tap selectAutoNode")
         dismissNotice()
         selectedAutoMode.value = true
         tokenStore.saveSelectedNodeId(null)
@@ -305,6 +341,7 @@ class AurelixViewModel(
     }
 
     fun selectNode(groupId: String, nodeId: String) {
+        vpnController.appendDiagnosticLog("UI", "tap selectNode group=$groupId node=$nodeId")
         dismissNotice()
         selectedAutoMode.value = false
         tokenStore.saveSelectedNodeId(nodeId)
@@ -315,6 +352,7 @@ class AurelixViewModel(
     }
 
     fun runLatencyTest() {
+        vpnController.appendDiagnosticLog("UI", "tap runLatencyTest vpnActive=${vpnController.connectionState.value.isActive}")
         if (!vpnController.connectionState.value.isActive) {
             showNotice(AppNotice.ConnectRequiredForLatencyTest)
             return
@@ -370,6 +408,7 @@ class AurelixViewModel(
         val updated = bypassPackages.value.toMutableSet().apply {
             if (!add(packageName)) remove(packageName)
         }.toSet()
+        vpnController.appendDiagnosticLog("UI", "tap toggleBypassPackage pkg=$packageName totalBypass=${updated.size}")
         bypassPackages.value = updated
         tokenStore.saveBypassPackages(updated)
         viewModelScope.launch {
@@ -492,8 +531,15 @@ class AurelixViewModel(
             ) {
                 is ServiceResult.Success -> {
                     applyPersistedNodeSelection()
+                    val outcome = result.value
+                    when (outcome) {
+                        is ProfileRefreshOutcome.Updated ->
+                            vpnController.appendDiagnosticLog("APP", "profile updated nodes=${outcome.profile.totalNodeCount}")
+                        is ProfileRefreshOutcome.NotModified ->
+                            vpnController.appendDiagnosticLog("APP", "profile unchanged (304)")
+                    }
                     if (!quiet) {
-                        when (val outcome = result.value) {
+                        when (outcome) {
                             is ProfileRefreshOutcome.Updated ->
                                 showNotice(AppNotice.ProfileRefreshed(outcome.profile.totalNodeCount))
                             is ProfileRefreshOutcome.NotModified ->
@@ -502,6 +548,7 @@ class AurelixViewModel(
                     }
                 }
                 is ServiceResult.Failure -> {
+                    vpnController.appendDiagnosticLog("APP", "profile refresh failed notice=${result.notice}")
                     if (!quiet) showNotice(result.notice)
                 }
             }
