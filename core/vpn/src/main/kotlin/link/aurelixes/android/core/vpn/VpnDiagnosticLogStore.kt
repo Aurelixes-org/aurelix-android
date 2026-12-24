@@ -44,9 +44,50 @@ class VpnDiagnosticLogStore(
 
     @Synchronized
     fun readLines(): List<String> = runCatching {
-        if (!logFile.exists()) emptyList()
-        else logFile.readLines(Charsets.UTF_8).filter { it.isNotBlank() }.takeLast(MAX_LINES)
+        val baseLines = if (!logFile.exists()) {
+            emptyList()
+        } else {
+            logFile.readLines(Charsets.UTF_8).filter { it.isNotBlank() }.takeLast(MAX_LINES)
+        }
+        val crashLines = readNativeCrashReports()
+        if (crashLines.isEmpty()) baseLines else (baseLines + crashLines).takeLast(MAX_LINES)
     }.getOrDefault(emptyList())
+
+    private fun readNativeCrashReports(): List<String> {
+        val libboxDir = logFile.parentFile ?: return emptyList()
+        val workingDir = File(libboxDir, "working")
+        val candidates = mutableListOf<File>()
+
+        workingDir.listFiles()?.filter { it.isFile && it.name.startsWith("CrashReport-") && it.length() > 0L }
+            ?.sortedByDescending { it.lastModified() }
+            ?.firstOrNull()
+            ?.let { candidates.add(it) }
+
+        val crashDir = File(workingDir, "crash_reports")
+        crashDir.listFiles()
+            ?.filter { it.isDirectory }
+            ?.sortedByDescending { it.lastModified() }
+            ?.firstOrNull()
+            ?.let { latestDir ->
+                val goLog = File(latestDir, "go.log")
+                if (goLog.isFile && goLog.length() > 0L) {
+                    candidates.add(goLog)
+                }
+            }
+
+        if (candidates.isEmpty()) return emptyList()
+        val out = mutableListOf<String>()
+        candidates.forEach { file ->
+            runCatching {
+                out.add("00:00:00 [CRASH] === ${file.parentFile?.name}/${file.name} (${file.length()} bytes) ===")
+                file.readLines(Charsets.UTF_8)
+                    .filter { it.isNotBlank() }
+                    .take(120)
+                    .forEach { line -> out.add("00:00:00 [CRASH] $line") }
+            }
+        }
+        return out
+    }
 
     @Synchronized
     fun clear() {

@@ -119,7 +119,7 @@ class CoreVpnSkeletonTest {
         assertEquals(null, dnsRules[0].jsonObject["outbound"])
 
         val logObj = ruleRoot["log"]!!.jsonObject
-        assertEquals("debug", logObj["level"]!!.jsonPrimitive.content)
+        assertEquals("info", logObj["level"]!!.jsonPrimitive.content)
         assertTrue(logObj["timestamp"]!!.jsonPrimitive.boolean)
 
         val cacheFile = ruleRoot["experimental"]!!.jsonObject["cache_file"]!!.jsonObject

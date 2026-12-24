@@ -287,7 +287,7 @@ class SingBoxConfigBuilder(
             }
         }
         put("disabled", JsonPrimitive(false))
-        put("level", JsonPrimitive("debug"))
+        put("level", JsonPrimitive("info"))
         put("timestamp", JsonPrimitive(true))
     }
 

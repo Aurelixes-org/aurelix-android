@@ -119,14 +119,11 @@ class RealLibboxKernel : LibboxKernel {
         val server = Libbox.newCommandServer(serverHandler, platformInterface)
         server.start()
         commandServerRef.set(server)
-        startLogSubscription(tunHost)
         tunHost.recordDiagnosticLog("BOX", "CommandServer started, invoking startOrReloadService (config=${configJson.length} bytes)")
 
         server.startOrReloadService(configJson, OverrideOptions())
         tunHost.recordDiagnosticLog("BOX", "startOrReloadService succeeded")
-        if (logClientRef.get() == null) {
-            startLogSubscription(tunHost)
-        }
+        startLogSubscription(tunHost)
     }.onFailure { err ->
         tunHost.recordDiagnosticLog("ERR", "kernel.start failed: ${err.javaClass.simpleName}: ${err.message}")
         stop()
@@ -542,7 +539,6 @@ private class AndroidLocalDNSTransport(
         val errorRef = AtomicReference<Throwable?>(null)
         ctx.onCancel(
             Func {
-                tunHost.recordDiagnosticLog("DNS", "rawQuery canceled by sing-box")
                 signal.cancel()
                 latch.countDown()
             },
@@ -557,7 +553,6 @@ private class AndroidLocalDNSTransport(
             object : DnsResolver.Callback<ByteArray> {
                 override fun onAnswer(answer: ByteArray, rcode: Int) {
                     if (rcode == 0) {
-                        tunHost.recordDiagnosticLog("DNS", "rawQuery ok (${answer.size} bytes)")
                         ctx.rawSuccess(answer)
                     } else {
                         tunHost.recordDiagnosticLog("DNS", "rawQuery rcode=$rcode")

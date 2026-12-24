@@ -80,6 +80,9 @@ class AurelixViewModel(
     private val themeMode = MutableStateFlow(loadStoredThemeMode())
     private val diagnosticLogs = MutableStateFlow<List<String>>(emptyList())
 
+    @Volatile
+    private var connectInFlight: Boolean = false
+
     val uiState: StateFlow<AurelixUiState> = combine(
         combine(
             authSessionManager.state,
@@ -246,7 +249,6 @@ class AurelixViewModel(
     }
 
     fun selectMembership(membershipId: String) {
-        vpnController.appendDiagnosticLog("UI", "tap selectMembership id=$membershipId")
         authSessionManager.selectMembership(membershipId)
         viewModelScope.launch {
             syncSelectedMembershipProfile(force = false, quiet = false)
@@ -254,7 +256,6 @@ class AurelixViewModel(
     }
 
     fun refreshProfile(force: Boolean = false) {
-        vpnController.appendDiagnosticLog("UI", "tap refreshProfile force=$force")
         viewModelScope.launch {
             authSessionManager.refreshAccount()
             syncSelectedMembershipProfile(force = force, quiet = false)
@@ -265,11 +266,12 @@ class AurelixViewModel(
 
     fun isVpnActiveOrStarting(): Boolean {
         val state = vpnController.connectionState.value
-        return state.isActive || state is VpnConnectionState.Starting || state is VpnConnectionState.Reconnecting
+        return connectInFlight || state.isActive || state is VpnConnectionState.Starting || state is VpnConnectionState.Reconnecting
     }
 
     fun disconnectVpn() {
-        vpnController.appendDiagnosticLog("UI", "tap disconnectVpn currentState=${vpnController.connectionState.value}")
+        connectInFlight = false
+        vpnController.appendDiagnosticLog("UI", "disconnectVpn state=${vpnController.connectionState.value}")
         viewModelScope.launch {
             activeNotice.value = null
             vpnController.disconnect()
@@ -277,43 +279,47 @@ class AurelixViewModel(
     }
 
     fun connectVpnAfterPermissionGranted() {
+        if (connectInFlight) return
+        connectInFlight = true
         viewModelScope.launch {
-            dismissNotice()
-            vpnController.appendDiagnosticLog("APP", "connectVpn tapped (autoMode=${selectedAutoMode.value})")
-            val signedIn = authSessionManager.state.value as? AuthSessionState.SignedIn
-            val membershipId = signedIn?.selectedMembership?.membershipId
-            if (!membershipId.isNullOrBlank()) {
-                val bindResult = authSessionManager.bindCurrentDevice(membershipId)
-                if (bindResult is ServiceResult.Failure) {
-                    vpnController.appendDiagnosticLog("APP", "bindCurrentDevice failed notice=${bindResult.notice}")
-                    val isHardBlock = bindResult.notice == AppNotice.DeviceLimitExceeded ||
-                        bindResult.notice == AppNotice.MembershipInactive ||
-                        bindResult.notice == AppNotice.MembershipNotFound ||
-                        bindResult.notice == AppNotice.AccountDisabled
-                    if (isHardBlock) {
-                        showNotice(bindResult.notice)
-                        return@launch
+            try {
+                dismissNotice()
+                vpnController.appendDiagnosticLog("APP", "connectVpn start (autoMode=${selectedAutoMode.value})")
+                val signedIn = authSessionManager.state.value as? AuthSessionState.SignedIn
+                val membershipId = signedIn?.selectedMembership?.membershipId
+                if (!membershipId.isNullOrBlank()) {
+                    val bindResult = authSessionManager.bindCurrentDevice(membershipId)
+                    if (bindResult is ServiceResult.Failure) {
+                        vpnController.appendDiagnosticLog("APP", "bindCurrentDevice failed notice=${bindResult.notice}")
+                        val isHardBlock = bindResult.notice == AppNotice.DeviceLimitExceeded ||
+                            bindResult.notice == AppNotice.MembershipInactive ||
+                            bindResult.notice == AppNotice.MembershipNotFound ||
+                            bindResult.notice == AppNotice.AccountDisabled
+                        if (isHardBlock) {
+                            showNotice(bindResult.notice)
+                            return@launch
+                        }
                     }
-                } else {
-                    vpnController.appendDiagnosticLog("APP", "bindCurrentDevice ok")
                 }
+                val currentProfile = profileManager.profile.value
+                if (currentProfile == null) {
+                    vpnController.appendDiagnosticLog("ERR", "connect aborted: subscription profile is null")
+                    showNotice(AppNotice.SubscriptionEmpty)
+                    return@launch
+                }
+                val targetNodeId = if (selectedAutoMode.value) {
+                    SingBoxConfigBuilder.DEFAULT_AUTO_TAG
+                } else {
+                    currentProfile.primaryGroup?.selectedNode?.id ?: SingBoxConfigBuilder.DEFAULT_AUTO_TAG
+                }
+                vpnController.connect(
+                    rawConfigJson = currentProfile.rawSingBoxConfigJson,
+                    selectedNodeId = targetNodeId,
+                    bypassPackages = bypassPackages.value,
+                )
+            } finally {
+                connectInFlight = false
             }
-            val currentProfile = profileManager.profile.value
-            if (currentProfile == null) {
-                vpnController.appendDiagnosticLog("ERR", "connect aborted: subscription profile is null")
-                showNotice(AppNotice.SubscriptionEmpty)
-                return@launch
-            }
-            val targetNodeId = if (selectedAutoMode.value) {
-                SingBoxConfigBuilder.DEFAULT_AUTO_TAG
-            } else {
-                currentProfile.primaryGroup?.selectedNode?.id ?: SingBoxConfigBuilder.DEFAULT_AUTO_TAG
-            }
-            vpnController.connect(
-                rawConfigJson = currentProfile.rawSingBoxConfigJson,
-                selectedNodeId = targetNodeId,
-                bypassPackages = bypassPackages.value,
-            )
         }
     }
 
@@ -323,7 +329,6 @@ class AurelixViewModel(
     }
 
     fun setRoutingMode(mode: RoutingMode) {
-        vpnController.appendDiagnosticLog("UI", "tap setRoutingMode mode=${mode.wireValue}")
         tokenStore.saveRoutingModeName(mode.name)
         viewModelScope.launch {
             vpnController.setRoutingMode(mode)
@@ -331,7 +336,6 @@ class AurelixViewModel(
     }
 
     fun selectAutoNode() {
-        vpnController.appendDiagnosticLog("UI", "tap selectAutoNode")
         dismissNotice()
         selectedAutoMode.value = true
         tokenStore.saveSelectedNodeId(null)
@@ -341,7 +345,6 @@ class AurelixViewModel(
     }
 
     fun selectNode(groupId: String, nodeId: String) {
-        vpnController.appendDiagnosticLog("UI", "tap selectNode group=$groupId node=$nodeId")
         dismissNotice()
         selectedAutoMode.value = false
         tokenStore.saveSelectedNodeId(nodeId)
@@ -352,7 +355,6 @@ class AurelixViewModel(
     }
 
     fun runLatencyTest() {
-        vpnController.appendDiagnosticLog("UI", "tap runLatencyTest vpnActive=${vpnController.connectionState.value.isActive}")
         if (!vpnController.connectionState.value.isActive) {
             showNotice(AppNotice.ConnectRequiredForLatencyTest)
             return
@@ -408,7 +410,6 @@ class AurelixViewModel(
         val updated = bypassPackages.value.toMutableSet().apply {
             if (!add(packageName)) remove(packageName)
         }.toSet()
-        vpnController.appendDiagnosticLog("UI", "tap toggleBypassPackage pkg=$packageName totalBypass=${updated.size}")
         bypassPackages.value = updated
         tokenStore.saveBypassPackages(updated)
         viewModelScope.launch {
