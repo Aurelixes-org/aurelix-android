@@ -1,20 +1,31 @@
 package link.aurelixes.android.core.vpn
 
+import android.net.IpPrefix
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import io.nekohasekai.libbox.BoxService
+import io.nekohasekai.libbox.CommandClientHandler
+import io.nekohasekai.libbox.CommandClientOptions
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.Connections
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.NetworkInterface
 import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.Notification
+import io.nekohasekai.libbox.OutboundGroupIterator
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.StatusMessage
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import java.io.File
+import java.net.InetAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 object LibboxKernelFactory {
     fun create(): LibboxKernel = RealLibboxKernel()
@@ -26,6 +37,9 @@ object LibboxKernelFactory {
 class RealLibboxKernel : LibboxKernel {
 
     override val isNativeKernelAvailable: Boolean = true
+
+    @Volatile
+    private var baseDirFile: File? = null
 
     @Volatile
     private var boxService: BoxService? = null
@@ -43,6 +57,7 @@ class RealLibboxKernel : LibboxKernel {
         baseDir.mkdirs()
         workingDir.mkdirs()
         tempDir.mkdirs()
+        baseDirFile = baseDir
         val options = SetupOptions().apply {
             basePath = baseDir.absolutePath
             workingPath = workingDir.absolutePath
@@ -55,6 +70,11 @@ class RealLibboxKernel : LibboxKernel {
     @Synchronized
     override fun start(configJson: String, tunHost: VpnTunHost): Result<Unit> = runCatching {
         stop()
+
+        // Remove stale command.sock if a previous :bg process was killed unexpectedly.
+        baseDirFile?.let { dir ->
+            runCatching { File(dir, "command.sock").delete() }
+        }
 
         val server = CommandServer(
             object : CommandServerHandler {
@@ -103,7 +123,55 @@ class RealLibboxKernel : LibboxKernel {
 
     override fun urlTest(groupTag: String): Result<Map<String, Int>> = runCatching {
         Libbox.newStandaloneCommandClient().urlTest(groupTag)
-        emptyMap()
+
+        // Read tested delays back from CommandServer via CommandClient(CommandGroup).
+        val latch = CountDownLatch(1)
+        val resultRef = AtomicReference<Map<String, Int>>(emptyMap())
+        val options = CommandClientOptions().apply {
+            command = Libbox.CommandGroup
+            statusInterval = 1_000_000_000L
+        }
+        val handler = object : CommandClientHandler {
+            override fun connected() = Unit
+            override fun disconnected(message: String?) {
+                latch.countDown()
+            }
+
+            override fun clearLogs() = Unit
+            override fun writeLogs(messageList: StringIterator?) = Unit
+            override fun writeStatus(message: StatusMessage?) = Unit
+            override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) = Unit
+            override fun updateClashMode(newMode: String?) = Unit
+            override fun writeConnections(message: Connections?) = Unit
+
+            override fun writeGroups(message: OutboundGroupIterator?) {
+                if (message == null) return
+                val delays = LinkedHashMap<String, Int>()
+                while (message.hasNext()) {
+                    val group = message.next()
+                    val items = group.items
+                    while (items.hasNext()) {
+                        val item = items.next()
+                        val delay = item.urlTestDelay
+                        if (delay > 0) {
+                            delays[item.tag] = delay
+                        } else if (item.urlTestTime > 0L) {
+                            delays[item.tag] = -1
+                        }
+                    }
+                }
+                resultRef.set(delays)
+                latch.countDown()
+            }
+        }
+        val client = Libbox.newCommandClient(handler, options)
+        try {
+            client.connect()
+            latch.await(8, TimeUnit.SECONDS)
+        } finally {
+            runCatching { client.disconnect() }
+        }
+        resultRef.get()
     }
 
     override fun onDefaultNetworkChanged(
@@ -136,20 +204,32 @@ private class LibboxPlatformInterfaceImpl(
     }
 
     override fun openTun(options: TunOptions): Int {
+        if (!tunHost.hasVpnPermission()) {
+            error("android: missing vpn permission")
+        }
+
         val builder = tunHost.createVpnBuilder()
             .setSession("Aurelix")
             .setMtu(options.mtu)
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
+
+        var hasInet4 = false
         val inet4Addr = options.inet4Address
         while (inet4Addr.hasNext()) {
             val prefix = inet4Addr.next()
             builder.addAddress(prefix.address(), prefix.prefix())
+            hasInet4 = true
         }
 
+        var hasInet6 = false
         val inet6Addr = options.inet6Address
         while (inet6Addr.hasNext()) {
             val prefix = inet6Addr.next()
             builder.addAddress(prefix.address(), prefix.prefix())
+            hasInet6 = true
         }
 
         if (options.autoRoute) {
@@ -158,19 +238,54 @@ private class LibboxPlatformInterfaceImpl(
                 ?.takeIf { it.isNotBlank() }
                 ?: "172.19.0.2"
             builder.addDnsServer(dnsAddr)
-            val inet4Route = options.inet4RouteAddress
-            if (inet4Route.hasNext()) {
-                while (inet4Route.hasNext()) {
-                    val prefix = inet4Route.next()
-                    builder.addRoute(prefix.address(), prefix.prefix())
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val inet4Route = options.inet4RouteAddress
+                if (inet4Route.hasNext()) {
+                    while (inet4Route.hasNext()) {
+                        val prefix = inet4Route.next()
+                        builder.addRoute(IpPrefix(InetAddress.getByName(prefix.address()), prefix.prefix()))
+                    }
+                } else if (hasInet4) {
+                    builder.addRoute("0.0.0.0", 0)
+                }
+
+                val inet6Route = options.inet6RouteAddress
+                if (inet6Route.hasNext()) {
+                    while (inet6Route.hasNext()) {
+                        val prefix = inet6Route.next()
+                        builder.addRoute(IpPrefix(InetAddress.getByName(prefix.address()), prefix.prefix()))
+                    }
+                } else if (hasInet6) {
+                    builder.addRoute("::", 0)
+                }
+
+                val inet4Exclude = options.inet4RouteExcludeAddress
+                while (inet4Exclude.hasNext()) {
+                    val prefix = inet4Exclude.next()
+                    builder.excludeRoute(IpPrefix(InetAddress.getByName(prefix.address()), prefix.prefix()))
+                }
+
+                val inet6Exclude = options.inet6RouteExcludeAddress
+                while (inet6Exclude.hasNext()) {
+                    val prefix = inet6Exclude.next()
+                    builder.excludeRoute(IpPrefix(InetAddress.getByName(prefix.address()), prefix.prefix()))
                 }
             } else {
-                builder.addRoute("0.0.0.0", 0)
-            }
-            val inet6Route = options.inet6RouteAddress
-            if (inet6Route.hasNext()) {
-                while (inet6Route.hasNext()) {
-                    val prefix = inet6Route.next()
+                var addedV4 = false
+                val inet4Range = options.inet4RouteRange
+                while (inet4Range.hasNext()) {
+                    val prefix = inet4Range.next()
+                    builder.addRoute(prefix.address(), prefix.prefix())
+                    addedV4 = true
+                }
+                if (!addedV4 && hasInet4) {
+                    builder.addRoute("0.0.0.0", 0)
+                }
+
+                val inet6Range = options.inet6RouteRange
+                while (inet6Range.hasNext()) {
+                    val prefix = inet6Range.next()
                     builder.addRoute(prefix.address(), prefix.prefix())
                 }
             }
@@ -207,6 +322,15 @@ private class LibboxPlatformInterfaceImpl(
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
         onListenerChanged(listener)
+        val snapshot = tunHost.currentDefaultNetwork()
+        if (snapshot != null) {
+            listener.updateDefaultInterface(
+                snapshot.interfaceName,
+                snapshot.interfaceIndex,
+                snapshot.isExpensive,
+                snapshot.isConstrained,
+            )
+        }
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {

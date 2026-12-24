@@ -86,11 +86,15 @@ class AurelixTileService : TileService() {
 
         val mode = container.vpnController.routingMode.value
         val cacheDb = File(File(filesDir, "libbox"), "cache.db").absolutePath
+        val localRuleSets = link.aurelixes.android.core.vpn.RuleSetAssetExtractor.ensureExtracted(this)
         val builtConfig = container.configBuilder.build(
             rawConfigJson = cached.rawSingBoxConfigJson,
             routingMode = mode,
             selectedNodeId = SingBoxConfigBuilder.DEFAULT_AUTO_TAG,
-            localOptions = SingBoxLocalOptions(cacheFilePath = cacheDb),
+            localOptions = SingBoxLocalOptions(
+                cacheFilePath = cacheDb,
+                localRuleSetPaths = localRuleSets,
+            ),
         ).getOrNull()
 
         if (builtConfig == null) {

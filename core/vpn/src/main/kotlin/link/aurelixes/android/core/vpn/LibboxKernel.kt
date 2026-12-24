@@ -14,16 +14,25 @@ data class HostNetworkInterface(
     val metered: Boolean,
 )
 
+data class DefaultNetworkSnapshot(
+    val interfaceName: String,
+    val interfaceIndex: Int,
+    val isExpensive: Boolean,
+    val isConstrained: Boolean,
+)
+
 /**
  * Host callbacks exposed by [AurelixVpnService] to the `libbox` platform bridge.
  */
 interface VpnTunHost {
     val hostPackageName: String
     val bypassPackages: Set<String>
+    fun hasVpnPermission(): Boolean
     fun createVpnBuilder(): VpnService.Builder
     fun protectSocket(fd: Int): Boolean
     fun findUidByPackage(packageName: String): Int
     fun findPackageByUid(uid: Int): String
+    fun currentDefaultNetwork(): DefaultNetworkSnapshot?
     fun listNetworkInterfaces(): List<HostNetworkInterface>
 }
 

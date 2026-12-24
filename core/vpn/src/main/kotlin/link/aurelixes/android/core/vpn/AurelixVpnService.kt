@@ -11,9 +11,9 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
+import android.system.OsConstants
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -72,6 +72,8 @@ class AurelixVpnService : VpnService(), VpnTunHost {
     override val bypassPackages: Set<String>
         get() = currentBypassPackages
 
+    override fun hasVpnPermission(): Boolean = prepare(this) == null
+
     override fun createVpnBuilder(): Builder = Builder()
 
     override fun protectSocket(fd: Int): Boolean = protect(fd)
@@ -82,11 +84,45 @@ class AurelixVpnService : VpnService(), VpnTunHost {
     override fun findPackageByUid(uid: Int): String =
         runCatching { packageManager.getPackagesForUid(uid)?.firstOrNull().orEmpty() }.getOrDefault("")
 
+    override fun currentDefaultNetwork(): DefaultNetworkSnapshot? {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return null
+        val candidateNetworks = buildList {
+            cm.activeNetwork?.let { add(it) }
+            @Suppress("DEPRECATION")
+            cm.allNetworks.forEach { if (it !in this) add(it) }
+        }
+        val sysIfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList().orEmpty() }
+            .getOrDefault(emptyList())
+
+        for (network in candidateNetworks) {
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+            val lp = cm.getLinkProperties(network) ?: continue
+            val ifaceName = lp.interfaceName?.takeIf { it.isNotBlank() } ?: continue
+            val index = sysIfaces.firstOrNull { it.name == ifaceName }?.index
+                ?: runCatching { NetworkInterface.getByName(ifaceName)?.index }.getOrNull()
+                ?: continue
+            val isExpensive = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            val isConstrained = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED)
+            return DefaultNetworkSnapshot(
+                interfaceName = ifaceName,
+                interfaceIndex = index,
+                isExpensive = isExpensive,
+                isConstrained = isConstrained,
+            )
+        }
+        return null
+    }
+
     override fun listNetworkInterfaces(): List<HostNetworkInterface> {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return emptyList()
         val result = mutableListOf<HostNetworkInterface>()
         val seenNames = mutableSetOf<String>()
+        val sysIfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList().orEmpty() }
+            .getOrDefault(emptyList())
         @Suppress("DEPRECATION")
         val networks = cm.allNetworks
         for (network in networks) {
@@ -96,8 +132,10 @@ class AurelixVpnService : VpnService(), VpnTunHost {
             val ifaceName = lp.interfaceName?.takeIf { it.isNotBlank() } ?: continue
             if (!seenNames.add(ifaceName)) continue
 
-            val netIface = runCatching { NetworkInterface.getByName(ifaceName) }.getOrNull()
-            val index = netIface?.index ?: continue
+            val netIface = sysIfaces.firstOrNull { it.name == ifaceName }
+                ?: runCatching { NetworkInterface.getByName(ifaceName) }.getOrNull()
+                ?: continue
+            val index = netIface.index
             val mtu = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && lp.mtu > 0) {
                 lp.mtu
             } else {
@@ -116,10 +154,10 @@ class AurelixVpnService : VpnService(), VpnTunHost {
             }
             val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             var flags = 0
-            if (runCatching { netIface.isUp }.getOrDefault(true)) flags = flags or 1
-            if (runCatching { netIface.isLoopback }.getOrDefault(false)) flags = flags or 4
-            if (runCatching { netIface.isPointToPoint }.getOrDefault(false)) flags = flags or 8
-            if (runCatching { netIface.supportsMulticast() }.getOrDefault(false)) flags = flags or 16
+            if (runCatching { netIface.isUp }.getOrDefault(true)) flags = flags or OsConstants.IFF_UP
+            if (runCatching { netIface.isLoopback }.getOrDefault(false)) flags = flags or OsConstants.IFF_LOOPBACK
+            if (runCatching { netIface.isPointToPoint }.getOrDefault(false)) flags = flags or OsConstants.IFF_POINTOPOINT
+            if (runCatching { netIface.supportsMulticast() }.getOrDefault(false)) flags = flags or OsConstants.IFF_MULTICAST
 
             result.add(
                 HostNetworkInterface(
@@ -278,10 +316,6 @@ class AurelixVpnService : VpnService(), VpnTunHost {
     private fun registerDefaultNetworkCallback() {
         unregisterDefaultNetworkCallback()
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            .build()
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
@@ -297,11 +331,21 @@ class AurelixVpnService : VpnService(), VpnTunHost {
             }
 
             override fun onLost(network: Network) {
-                kernel.onDefaultNetworkChanged("", -1, isExpensive = false, isConstrained = false)
+                val fallback = currentDefaultNetwork()
+                if (fallback != null) {
+                    kernel.onDefaultNetworkChanged(
+                        fallback.interfaceName,
+                        fallback.interfaceIndex,
+                        fallback.isExpensive,
+                        fallback.isConstrained,
+                    )
+                } else {
+                    kernel.onDefaultNetworkChanged("", -1, isExpensive = false, isConstrained = false)
+                }
             }
         }
         networkCallback = callback
-        runCatching { cm.registerNetworkCallback(request, callback) }
+        runCatching { cm.registerDefaultNetworkCallback(callback) }
     }
 
     private fun notifyInterfaceChanged(

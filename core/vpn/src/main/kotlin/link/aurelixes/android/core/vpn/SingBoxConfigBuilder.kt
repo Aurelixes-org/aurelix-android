@@ -16,6 +16,7 @@ data class SingBoxLocalOptions(
     val tunMtu: Int = 9000,
     val enableIpv6: Boolean = false,
     val cacheFilePath: String? = null,
+    val localRuleSetPaths: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -58,6 +59,7 @@ class SingBoxConfigBuilder(
             routingMode = routingMode,
             proxyOutboundTag = proxyOutboundTag,
             directOutboundTag = directOutboundTag,
+            localRuleSetPaths = localOptions.localRuleSetPaths,
         )
 
         val updatedOutbounds = updateSelectorDefault(
@@ -198,10 +200,16 @@ class SingBoxConfigBuilder(
         routingMode: RoutingMode,
         proxyOutboundTag: String,
         directOutboundTag: String,
+        localRuleSetPaths: Map<String, String>,
     ): JsonObject = buildJsonObject {
         existingRoute?.forEach { (key, value) ->
-            if (key != "final" && key != "rules" && key != "auto_detect_interface") {
-                put(key, value)
+            when (key) {
+                "final", "rules", "auto_detect_interface" -> Unit
+                "rule_set" -> {
+                    val rewritten = rewriteRuleSets(value as? JsonArray, localRuleSetPaths)
+                    if (rewritten != null) put(key, rewritten)
+                }
+                else -> put(key, value)
             }
         }
         put("auto_detect_interface", JsonPrimitive(true))
@@ -252,6 +260,27 @@ class SingBoxConfigBuilder(
                 put("rules", baseSystemRules)
             }
         }
+    }
+
+    private fun rewriteRuleSets(
+        existingRuleSets: JsonArray?,
+        localRuleSetPaths: Map<String, String>,
+    ): JsonArray? {
+        if (existingRuleSets == null || localRuleSetPaths.isEmpty()) {
+            return existingRuleSets
+        }
+        val transformed = existingRuleSets.map { element ->
+            val obj = element as? JsonObject ?: return@map element
+            val tag = obj["tag"]?.jsonPrimitive?.content ?: return@map element
+            val localPath = localRuleSetPaths[tag] ?: return@map element
+            buildJsonObject {
+                put("tag", JsonPrimitive(tag))
+                put("type", JsonPrimitive("local"))
+                put("format", JsonPrimitive("binary"))
+                put("path", JsonPrimitive(localPath))
+            }
+        }
+        return JsonArray(transformed)
     }
 
     private fun buildExperimentalObject(

@@ -29,6 +29,22 @@ class CoreVpnSkeletonTest {
               { "protocol": "dns", "action": "hijack-dns" },
               { "ip_is_private": true, "outbound": "DIRECT" },
               { "rule_set": ["geosite-cn", "geoip-cn"], "outbound": "DIRECT" }
+            ],
+            "rule_set": [
+              {
+                "tag": "geosite-cn",
+                "type": "remote",
+                "format": "binary",
+                "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
+                "download_detour": "PROXY"
+              },
+              {
+                "tag": "geoip-cn",
+                "type": "remote",
+                "format": "binary",
+                "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
+                "download_detour": "PROXY"
+              }
             ]
           }
         }
@@ -41,9 +57,13 @@ class CoreVpnSkeletonTest {
             tunStack = "gvisor",
             tunMtu = 9000,
             cacheFilePath = "/data/user/0/link.aurelixes.android/files/libbox/cache.db",
+            localRuleSetPaths = mapOf(
+                "geosite-cn" to "/data/user/0/link.aurelixes.android/files/rulesets/geosite-cn.srs",
+                "geoip-cn" to "/data/user/0/link.aurelixes.android/files/rulesets/geoip-cn.srs",
+            ),
         )
 
-        // RULE mode preserves Control rules + injects TUN, DNS, cache_file, and selector default
+        // RULE mode preserves Control rules + injects TUN, DNS, cache_file, local rule_sets, and selector default
         val ruleJson = builder.build(
             rawConfigJson = sampleConfig,
             routingMode = RoutingMode.RULE,
@@ -51,6 +71,16 @@ class CoreVpnSkeletonTest {
             localOptions = options,
         ).getOrThrow()
         val ruleRoot = Json.parseToJsonElement(ruleJson).jsonObject
+
+        val ruleSets = ruleRoot["route"]!!.jsonObject["rule_set"]!!.jsonArray
+        assertEquals(2, ruleSets.size)
+        val geoSite = ruleSets[0].jsonObject
+        assertEquals("local", geoSite["type"]!!.jsonPrimitive.content)
+        assertEquals(
+            "/data/user/0/link.aurelixes.android/files/rulesets/geosite-cn.srs",
+            geoSite["path"]!!.jsonPrimitive.content,
+        )
+        assertEquals(null, geoSite["url"])
 
         val tun = ruleRoot["inbounds"]!!.jsonArray.first().jsonObject
         assertEquals("tun", tun["type"]!!.jsonPrimitive.content)

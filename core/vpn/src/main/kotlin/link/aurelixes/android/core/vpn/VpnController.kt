@@ -109,11 +109,15 @@ class AndroidVpnController(
         val mode = _routingMode.value
 
         val cacheFilePath = File(File(appContext.filesDir, "libbox"), "cache.db").absolutePath
+        val localRuleSets = RuleSetAssetExtractor.ensureExtracted(appContext)
         val builtConfig = configBuilder.build(
             rawConfigJson = rawConfigJson,
             routingMode = mode,
             selectedNodeId = selectedNodeId,
-            localOptions = SingBoxLocalOptions(cacheFilePath = cacheFilePath),
+            localOptions = SingBoxLocalOptions(
+                cacheFilePath = cacheFilePath,
+                localRuleSetPaths = localRuleSets,
+            ),
         )
         val effectiveJson = builtConfig.getOrElse {
             _connectionState.value = VpnConnectionState.Failed(
