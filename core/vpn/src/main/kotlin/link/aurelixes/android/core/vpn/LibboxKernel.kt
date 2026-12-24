@@ -34,6 +34,14 @@ interface VpnTunHost {
     fun protectSocket(fd: Int): Boolean
     fun findUidByPackage(packageName: String): Int
     fun findPackageByUid(uid: Int): String
+    fun findPackagesByUid(uid: Int): List<String>
+    fun findConnectionOwnerUid(
+        ipProtocol: Int,
+        sourceAddress: String,
+        sourcePort: Int,
+        destinationAddress: String,
+        destinationPort: Int,
+    ): Int
     fun currentDefaultNetwork(): DefaultNetworkSnapshot?
     fun activePhysicalNetwork(): Network?
     fun listNetworkInterfaces(): List<HostNetworkInterface>

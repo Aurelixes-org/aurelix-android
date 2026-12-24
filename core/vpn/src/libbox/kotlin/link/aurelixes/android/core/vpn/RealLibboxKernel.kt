@@ -423,7 +423,28 @@ private class LibboxPlatformInterfaceImpl(
         sourcePort: Int,
         destinationAddress: String?,
         destinationPort: Int,
-    ): ConnectionOwner? = null
+    ): ConnectionOwner {
+        val src = sourceAddress ?: error("android: missing source address")
+        val dst = destinationAddress ?: error("android: missing destination address")
+        val owner = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val uid = tunHost.findConnectionOwnerUid(
+                ipProtocol = ipProtocol,
+                sourceAddress = src,
+                sourcePort = sourcePort,
+                destinationAddress = dst,
+                destinationPort = destinationPort,
+            )
+            if (uid < 0) error("android: connection owner not found")
+            ConnectionOwner().also { it.userId = uid }
+        } else {
+            Libbox.findConnectionOwner(ipProtocol, src, sourcePort, dst, destinationPort)
+                ?: error("android: connection owner not found")
+        }
+        val packages = tunHost.findPackagesByUid(owner.userId)
+        owner.userName = packages.firstOrNull().orEmpty()
+        owner.setAndroidPackageNames(SimpleStringIterator(packages))
+        return owner
+    }
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
         onListenerChanged(listener)

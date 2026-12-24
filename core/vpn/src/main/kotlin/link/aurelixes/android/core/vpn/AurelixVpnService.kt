@@ -16,6 +16,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.system.OsConstants
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -30,6 +31,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import link.aurelixes.android.core.shared.RoutingMode
 import java.io.File
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.util.concurrent.atomic.AtomicLong
 
@@ -102,6 +104,28 @@ class AurelixVpnService : VpnService(), VpnTunHost {
 
     override fun findPackageByUid(uid: Int): String =
         runCatching { packageManager.getPackagesForUid(uid)?.firstOrNull().orEmpty() }.getOrDefault("")
+
+    override fun findPackagesByUid(uid: Int): List<String> =
+        runCatching { packageManager.getPackagesForUid(uid)?.toList().orEmpty() }.getOrDefault(emptyList())
+
+    override fun findConnectionOwnerUid(
+        ipProtocol: Int,
+        sourceAddress: String,
+        sourcePort: Int,
+        destinationAddress: String,
+        destinationPort: Int,
+    ): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return Process.INVALID_UID
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return Process.INVALID_UID
+        return runCatching {
+            cm.getConnectionOwnerUid(
+                ipProtocol,
+                InetSocketAddress(sourceAddress, sourcePort),
+                InetSocketAddress(destinationAddress, destinationPort),
+            )
+        }.getOrDefault(Process.INVALID_UID)
+    }
 
     override fun recordDiagnosticLog(tag: String, message: String) {
         diagnosticLogs.append(tag, message)
