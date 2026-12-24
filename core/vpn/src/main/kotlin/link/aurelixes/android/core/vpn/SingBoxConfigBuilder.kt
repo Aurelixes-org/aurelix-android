@@ -18,6 +18,7 @@ data class SingBoxLocalOptions(
     val enableIpv6: Boolean = false,
     val cacheFilePath: String? = null,
     val localRuleSetPaths: Map<String, String> = emptyMap(),
+    val enableInfoLogs: Boolean = false,
 )
 
 /**
@@ -75,6 +76,12 @@ class SingBoxConfigBuilder(
             cacheFilePath = localOptions.cacheFilePath,
         )
 
+        val updatedLog = if (localOptions.enableInfoLogs) {
+            buildLogObject(existingLog = rootObject["log"]?.jsonObject)
+        } else {
+            null
+        }
+
         val merged = buildJsonObject {
             rootObject.forEach { (key, value) ->
                 when (key) {
@@ -83,6 +90,7 @@ class SingBoxConfigBuilder(
                     "route" -> put(key, updatedRoute)
                     "outbounds" -> put(key, updatedOutbounds ?: value)
                     "experimental" -> put(key, updatedExperimental)
+                    "log" -> put(key, updatedLog ?: value)
                     else -> put(key, value)
                 }
             }
@@ -90,6 +98,7 @@ class SingBoxConfigBuilder(
             if (!rootObject.containsKey("dns")) put("dns", updatedDns)
             if (!rootObject.containsKey("route")) put("route", updatedRoute)
             if (!rootObject.containsKey("experimental")) put("experimental", updatedExperimental)
+            if (updatedLog != null && !rootObject.containsKey("log")) put("log", updatedLog)
         }
 
         json.encodeToString(JsonObject.serializer(), merged)
@@ -140,8 +149,18 @@ class SingBoxConfigBuilder(
                             val servers = (value as? JsonArray)?.map { elem ->
                                 val obj = elem as? JsonObject ?: return@map elem
                                 normalizeDnsServer(obj, directOutboundTag)
+                            }?.toMutableList()
+                            if (servers != null) {
+                                val hasDirect = servers.any { elem ->
+                                    (elem as? JsonObject)?.get("tag")?.jsonPrimitive?.content == DNS_DIRECT_TAG
+                                }
+                                if (!hasDirect) {
+                                    servers.add(buildLocalDirectDnsServer())
+                                }
+                                put(key, JsonArray(servers))
+                            } else {
+                                put(key, value)
                             }
-                            if (servers != null) put(key, JsonArray(servers)) else put(key, value)
                         }
                         "rules" -> {
                             // `outbound` DNS rule item was removed in sing-box 1.12+
@@ -182,13 +201,7 @@ class SingBoxConfigBuilder(
                             put("detour", JsonPrimitive(proxyOutboundTag))
                         },
                     )
-                    add(
-                        buildJsonObject {
-                            put("type", JsonPrimitive("https"))
-                            put("tag", JsonPrimitive(DNS_DIRECT_TAG))
-                            put("server", JsonPrimitive("223.5.5.5"))
-                        },
-                    )
+                    add(buildLocalDirectDnsServer())
                 },
             )
             put(
@@ -214,13 +227,20 @@ class SingBoxConfigBuilder(
 
     /**
      * Converts legacy sing-box 1.11 DNS server objects (`address: "https://1.1.1.1/dns-query"`)
-     * into sing-box 1.12+/1.14 typed DNS servers (`type: "https"`, `server: "1.1.1.1"`), and strips
-     * redundant `"detour": "DIRECT"` which sing-box 1.12+ rejects for empty direct outbounds.
+     * into sing-box 1.12+/1.14 typed DNS servers (`type: "https"`, `server: "1.1.1.1"`), strips
+     * redundant `"detour": "DIRECT"` which sing-box 1.12+ rejects for empty direct outbounds,
+     * and maps `dns_direct` to Android's native `local` DNS transport (`DnsResolver`) so proxy
+     * node hostnames and domestic domains never stall on blocked/unreachable DoH port 443.
      */
     private fun normalizeDnsServer(
         serverObj: JsonObject,
         directOutboundTag: String,
     ): JsonObject {
+        val tag = serverObj["tag"]?.jsonPrimitive?.content
+        if (tag == DNS_DIRECT_TAG) {
+            return buildLocalDirectDnsServer()
+        }
+
         val hasType = serverObj.containsKey("type")
         val legacyAddress = serverObj["address"]?.jsonPrimitive?.content
 
@@ -253,6 +273,22 @@ class SingBoxConfigBuilder(
                 }
             }
         }
+    }
+
+    private fun buildLocalDirectDnsServer(): JsonObject = buildJsonObject {
+        put("type", JsonPrimitive("local"))
+        put("tag", JsonPrimitive(DNS_DIRECT_TAG))
+    }
+
+    private fun buildLogObject(existingLog: JsonObject?): JsonObject = buildJsonObject {
+        existingLog?.forEach { (key, value) ->
+            if (key != "disabled" && key != "level" && key != "timestamp") {
+                put(key, value)
+            }
+        }
+        put("disabled", JsonPrimitive(false))
+        put("level", JsonPrimitive("info"))
+        put("timestamp", JsonPrimitive(true))
     }
 
     private fun parseLegacyDnsAddress(address: String): Triple<String, String, String?> {

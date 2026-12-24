@@ -17,8 +17,13 @@ class VpnDiagnosticLogStore(
 
     @Synchronized
     fun append(tag: String, message: String) {
-        val clean = message.trim()
-        if (clean.isEmpty()) return
+        appendAll(tag, listOf(message))
+    }
+
+    @Synchronized
+    fun appendAll(tag: String, messages: List<String>) {
+        val cleaned = messages.mapNotNull { msg -> msg.trim().takeIf { it.isNotEmpty() } }
+        if (cleaned.isEmpty()) return
         runCatching {
             logFile.parentFile?.mkdirs()
             val ts = LocalTime.now().format(timeFormatter)
@@ -27,7 +32,9 @@ class VpnDiagnosticLogStore(
             } else {
                 mutableListOf()
             }
-            lines.add("$ts [$tag] $clean")
+            cleaned.forEach { clean ->
+                lines.add("$ts [$tag] $clean")
+            }
             val trimmed = if (lines.size > MAX_LINES) {
                 lines.takeLast(MAX_LINES)
             } else {

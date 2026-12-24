@@ -75,6 +75,7 @@ class CoreVpnSkeletonTest {
                 "geosite-cn" to "/data/user/0/link.aurelixes.android/files/rulesets/geosite-cn.srs",
                 "geoip-cn" to "/data/user/0/link.aurelixes.android/files/rulesets/geoip-cn.srs",
             ),
+            enableInfoLogs = true,
         )
 
         // RULE mode preserves Control rules + injects TUN, DNS, cache_file, local rule_sets, and selector default
@@ -108,13 +109,18 @@ class CoreVpnSkeletonTest {
         assertEquals("https", dnsServers[0].jsonObject["type"]!!.jsonPrimitive.content)
         assertEquals("1.1.1.1", dnsServers[0].jsonObject["server"]!!.jsonPrimitive.content)
         assertEquals("PROXY", dnsServers[0].jsonObject["detour"]!!.jsonPrimitive.content)
-        assertEquals("https", dnsServers[1].jsonObject["type"]!!.jsonPrimitive.content)
-        assertEquals("223.5.5.5", dnsServers[1].jsonObject["server"]!!.jsonPrimitive.content)
+        assertEquals("local", dnsServers[1].jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals("dns_direct", dnsServers[1].jsonObject["tag"]!!.jsonPrimitive.content)
+        assertEquals(null, dnsServers[1].jsonObject["server"])
         assertEquals(null, dnsServers[1].jsonObject["detour"])
         // Legacy `outbound: "any"` DNS rule must be stripped for sing-box 1.12+/1.14
         val dnsRules = dns["rules"]!!.jsonArray
         assertEquals(1, dnsRules.size)
         assertEquals(null, dnsRules[0].jsonObject["outbound"])
+
+        val logObj = ruleRoot["log"]!!.jsonObject
+        assertEquals("info", logObj["level"]!!.jsonPrimitive.content)
+        assertTrue(logObj["timestamp"]!!.jsonPrimitive.boolean)
 
         val cacheFile = ruleRoot["experimental"]!!.jsonObject["cache_file"]!!.jsonObject
         assertTrue(cacheFile["enabled"]!!.jsonPrimitive.boolean)

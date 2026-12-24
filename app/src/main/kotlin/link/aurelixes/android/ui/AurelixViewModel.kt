@@ -236,6 +236,11 @@ class AurelixViewModel(
 
     fun isVpnActive(): Boolean = vpnController.connectionState.value.isActive
 
+    fun isVpnActiveOrStarting(): Boolean {
+        val state = vpnController.connectionState.value
+        return state.isActive || state is VpnConnectionState.Starting || state is VpnConnectionState.Reconnecting
+    }
+
     fun disconnectVpn() {
         viewModelScope.launch {
             activeNotice.value = null

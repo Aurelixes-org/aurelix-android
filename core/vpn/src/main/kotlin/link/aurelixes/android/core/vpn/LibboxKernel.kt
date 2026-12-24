@@ -1,5 +1,6 @@
 package link.aurelixes.android.core.vpn
 
+import android.net.Network
 import android.net.VpnService
 import java.io.File
 
@@ -33,8 +34,12 @@ interface VpnTunHost {
     fun findUidByPackage(packageName: String): Int
     fun findPackageByUid(uid: Int): String
     fun currentDefaultNetwork(): DefaultNetworkSnapshot?
+    fun activePhysicalNetwork(): Network?
     fun listNetworkInterfaces(): List<HostNetworkInterface>
     fun recordDiagnosticLog(tag: String, message: String)
+    fun recordDiagnosticLogs(tag: String, messages: List<String>) {
+        messages.forEach { recordDiagnosticLog(tag, it) }
+    }
 }
 
 /**

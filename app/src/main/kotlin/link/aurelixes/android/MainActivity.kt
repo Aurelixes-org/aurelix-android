@@ -86,7 +86,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleToggleVpnRequest() {
-        if (viewModel.isVpnActive()) {
+        if (viewModel.isVpnActiveOrStarting()) {
             viewModel.disconnectVpn()
             return
         }

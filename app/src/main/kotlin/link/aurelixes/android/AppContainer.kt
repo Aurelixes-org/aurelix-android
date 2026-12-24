@@ -71,6 +71,7 @@ class AppContainer(
             val vpnController = AndroidVpnController(
                 context = appContext,
                 configBuilder = configBuilder,
+                enableDiagnosticLogs = BuildConfig.ENABLE_DIAGNOSTIC_LOGS,
                 notificationCopyProvider = {
                     VpnNotificationCopy(
                         title = appContext.getString(R.string.app_name),

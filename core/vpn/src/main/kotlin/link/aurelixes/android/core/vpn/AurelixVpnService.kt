@@ -22,6 +22,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -30,6 +31,7 @@ import kotlinx.serialization.json.Json
 import link.aurelixes.android.core.shared.RoutingMode
 import java.io.File
 import java.net.NetworkInterface
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Foreground Android [VpnService] running in the isolated `:bg` process.
@@ -72,6 +74,17 @@ class AurelixVpnService : VpnService(), VpnTunHost {
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
+    private val operationGeneration = AtomicLong(0L)
+
+    @Volatile
+    private var startJob: Job? = null
+
+    @Volatile
+    private var currentPhysicalNetwork: Network? = null
+
+    @Volatile
+    private var lastNotifiedNetwork: DefaultNetworkSnapshot? = null
+
     override val hostPackageName: String
         get() = packageName
 
@@ -92,6 +105,25 @@ class AurelixVpnService : VpnService(), VpnTunHost {
 
     override fun recordDiagnosticLog(tag: String, message: String) {
         diagnosticLogs.append(tag, message)
+    }
+
+    override fun recordDiagnosticLogs(tag: String, messages: List<String>) {
+        diagnosticLogs.appendAll(tag, messages)
+    }
+
+    override fun activePhysicalNetwork(): Network? {
+        currentPhysicalNetwork?.let { return it }
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        val candidates = buildList {
+            cm.activeNetwork?.let { add(it) }
+            @Suppress("DEPRECATION")
+            cm.allNetworks.forEach { if (it !in this) add(it) }
+        }
+        return candidates.firstOrNull { net ->
+            val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }
     }
 
     override fun currentDefaultNetwork(): DefaultNetworkSnapshot? {
@@ -275,6 +307,9 @@ class AurelixVpnService : VpnService(), VpnTunHost {
         mode: RoutingMode,
         selectedNode: String?,
     ) {
+        val generation = operationGeneration.incrementAndGet()
+        startJob?.cancel()
+
         currentRoutingMode = mode
         currentNodeId = selectedNode
         currentState = VpnIpcContract.STATE_STARTING
@@ -282,19 +317,27 @@ class AurelixVpnService : VpnService(), VpnTunHost {
         startForegroundWithNotification(selectedNode)
 
         if (configJson.isBlank()) {
-            teardownTunnel()
-            currentState = VpnIpcContract.STATE_FAILED
-            broadcastState(errorCode = "empty_config")
-            stopSelf()
+            stopTunnelAndService(errorCode = "empty_config")
             return
         }
 
-        serviceScope.launch {
+        startJob = serviceScope.launch {
             diagnosticLogs.append("VPN", "start mode=${mode.wireValue} node=${selectedNode ?: "AUTO"} bypass=${currentBypassPackages.size}")
+            bindActivePhysicalUnderlyingNetwork()
             registerDefaultNetworkCallback()
+
+            if (operationGeneration.get() != generation) {
+                return@launch
+            }
+
             val startResult = kernel.start(configJson = configJson, tunHost = this@AurelixVpnService)
+
+            if (operationGeneration.get() != generation) {
+                runCatching { kernel.stop() }
+                return@launch
+            }
+
             if (startResult.isSuccess) {
-                bindActivePhysicalUnderlyingNetwork()
                 connectedAtEpochMs = System.currentTimeMillis()
                 currentState = VpnIpcContract.STATE_CONNECTED
                 diagnosticLogs.append("VPN", "connected")
@@ -306,25 +349,43 @@ class AurelixVpnService : VpnService(), VpnTunHost {
                 val reason = err?.message?.take(160) ?: "kernel_start_failed"
                 diagnosticLogs.append("ERR", reason)
                 teardownTunnel()
-                currentState = VpnIpcContract.STATE_FAILED
-                broadcastState(errorCode = reason)
+                if (operationGeneration.get() == generation) {
+                    currentState = VpnIpcContract.STATE_FAILED
+                    broadcastState(errorCode = reason)
+                    stopSelf()
+                }
+            }
+        }
+    }
+
+    private fun stopTunnelAndService(errorCode: String? = null) {
+        val generation = operationGeneration.incrementAndGet()
+        startJob?.cancel()
+        startJob = null
+
+        currentState = VpnIpcContract.STATE_STOPPING
+        broadcastState()
+        diagnosticLogs.append("VPN", "stopping")
+
+        serviceScope.launch {
+            teardownTunnel()
+            if (operationGeneration.get() == generation) {
+                connectedAtEpochMs = 0L
+                currentState = if (errorCode != null) {
+                    VpnIpcContract.STATE_FAILED
+                } else {
+                    VpnIpcContract.STATE_STOPPED
+                }
+                broadcastState(errorCode = errorCode)
                 stopSelf()
             }
         }
     }
 
-    private fun stopTunnelAndService() {
-        currentState = VpnIpcContract.STATE_STOPPING
-        broadcastState()
-        teardownTunnel()
-        currentState = VpnIpcContract.STATE_STOPPED
-        connectedAtEpochMs = 0L
-        broadcastState()
-        stopSelf()
-    }
-
     private fun teardownTunnel() {
         unregisterDefaultNetworkCallback()
+        lastNotifiedNetwork = null
+        currentPhysicalNetwork = null
         runCatching { kernel.stop() }
         runCatching {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -353,15 +414,22 @@ class AurelixVpnService : VpnService(), VpnTunHost {
             }
 
             override fun onLost(network: Network) {
+                if (currentPhysicalNetwork == network) {
+                    currentPhysicalNetwork = null
+                }
                 val fallback = currentDefaultNetwork()
                 if (fallback != null) {
-                    kernel.onDefaultNetworkChanged(
-                        fallback.interfaceName,
-                        fallback.interfaceIndex,
-                        fallback.isExpensive,
-                        fallback.isConstrained,
-                    )
+                    if (fallback != lastNotifiedNetwork) {
+                        lastNotifiedNetwork = fallback
+                        kernel.onDefaultNetworkChanged(
+                            fallback.interfaceName,
+                            fallback.interfaceIndex,
+                            fallback.isExpensive,
+                            fallback.isConstrained,
+                        )
+                    }
                 } else {
+                    lastNotifiedNetwork = null
                     kernel.onDefaultNetworkChanged("", -1, isExpensive = false, isConstrained = false)
                 }
             }
@@ -400,11 +468,23 @@ class AurelixVpnService : VpnService(), VpnTunHost {
             ?: return
         if (interfaceIndex <= 0) return
 
+        val isExpensive = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
+        val isConstrained = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED) == false
+        val snapshot = DefaultNetworkSnapshot(
+            interfaceName = interfaceName,
+            interfaceIndex = interfaceIndex,
+            isExpensive = isExpensive,
+            isConstrained = isConstrained,
+        )
+        currentPhysicalNetwork = network
+        if (snapshot == lastNotifiedNetwork) {
+            return
+        }
+        lastNotifiedNetwork = snapshot
+
         runCatching { setUnderlyingNetworks(arrayOf(network)) }
         diagnosticLogs.append("NET", "default iface=$interfaceName idx=$interfaceIndex")
 
-        val isExpensive = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
-        val isConstrained = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED) == false
         kernel.onDefaultNetworkChanged(
             interfaceName = interfaceName,
             interfaceIndex = interfaceIndex,
@@ -415,17 +495,9 @@ class AurelixVpnService : VpnService(), VpnTunHost {
 
     private fun bindActivePhysicalUnderlyingNetwork() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        val candidates = buildList {
-            cm.activeNetwork?.let { add(it) }
-            @Suppress("DEPRECATION")
-            cm.allNetworks.forEach { if (it !in this) add(it) }
-        }
-        val physical = candidates.firstOrNull { net ->
-            val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
-            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        }
+        val physical = activePhysicalNetwork()
         if (physical != null) {
+            currentPhysicalNetwork = physical
             runCatching { setUnderlyingNetworks(arrayOf(physical)) }
             val iface = cm.getLinkProperties(physical)?.interfaceName.orEmpty()
             diagnosticLogs.append("NET", "bound underlying network iface=$iface")

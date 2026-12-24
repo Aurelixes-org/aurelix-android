@@ -1,17 +1,23 @@
 package link.aurelixes.android.core.vpn
 
+import android.net.DnsResolver
 import android.net.IpPrefix
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
 import android.util.Log
 import io.nekohasekai.libbox.BridgeOptions
 import io.nekohasekai.libbox.BridgeSession
+import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.CommandClientHandler
 import io.nekohasekai.libbox.CommandClientOptions
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.ConnectionEvents
 import io.nekohasekai.libbox.ConnectionOwner
+import io.nekohasekai.libbox.ExchangeContext
+import io.nekohasekai.libbox.Func
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LocalDNSTransport
@@ -33,8 +39,11 @@ import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import java.io.File
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -52,11 +61,9 @@ class RealLibboxKernel : LibboxKernel {
     @Volatile
     private var baseDirFile: File? = null
 
-    @Volatile
-    private var commandServer: CommandServer? = null
-
-    @Volatile
-    private var activeTunFd: ParcelFileDescriptor? = null
+    private val commandServerRef = AtomicReference<CommandServer?>(null)
+    private val logClientRef = AtomicReference<CommandClient?>(null)
+    private val activeTunFdRef = AtomicReference<ParcelFileDescriptor?>(null)
 
     @Volatile
     private var interfaceListener: InterfaceUpdateListener? = null
@@ -77,7 +84,6 @@ class RealLibboxKernel : LibboxKernel {
         Libbox.setup(options)
     }
 
-    @Synchronized
     override fun start(configJson: String, tunHost: VpnTunHost): Result<Unit> = runCatching {
         stop()
 
@@ -88,7 +94,9 @@ class RealLibboxKernel : LibboxKernel {
 
         val platformInterface = LibboxPlatformInterfaceImpl(
             tunHost = tunHost,
-            onTunEstablished = { pfd -> activeTunFd = pfd },
+            onTunEstablished = { pfd ->
+                activeTunFdRef.getAndSet(pfd)?.let { old -> runCatching { old.close() } }
+            },
             onListenerChanged = { listener -> interfaceListener = listener },
         )
 
@@ -110,23 +118,68 @@ class RealLibboxKernel : LibboxKernel {
 
         val server = Libbox.newCommandServer(serverHandler, platformInterface)
         server.start()
-        commandServer = server
+        commandServerRef.set(server)
 
         server.startOrReloadService(configJson, OverrideOptions())
+        startLogSubscription(tunHost)
     }.onFailure {
         stop()
     }
 
-    @Synchronized
     override fun stop() {
-        runCatching { commandServer?.closeService() }
-        runCatching { commandServer?.close() }
-        commandServer = null
-
-        runCatching { activeTunFd?.close() }
-        activeTunFd = null
-
+        logClientRef.getAndSet(null)?.let { client ->
+            runCatching { client.disconnect() }
+        }
+        commandServerRef.getAndSet(null)?.let { server ->
+            runCatching { server.closeService() }
+            runCatching { server.close() }
+        }
+        activeTunFdRef.getAndSet(null)?.let { pfd ->
+            runCatching { pfd.close() }
+        }
         interfaceListener = null
+    }
+
+    private fun startLogSubscription(tunHost: VpnTunHost) {
+        runCatching {
+            val options = CommandClientOptions().apply {
+                addCommand(Libbox.CommandLog)
+                statusInterval = 1_000_000_000L
+            }
+            val handler = object : CommandClientHandler {
+                override fun connected() = Unit
+                override fun disconnected(message: String?) = Unit
+                override fun setDefaultLogLevel(level: Int) = Unit
+                override fun clearLogs() = Unit
+                override fun writeStatus(message: StatusMessage?) = Unit
+                override fun writeGroups(message: OutboundGroupIterator?) = Unit
+                override fun writeOutbounds(message: OutboundGroupItemIterator?) = Unit
+                override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) = Unit
+                override fun updateClashMode(newMode: String?) = Unit
+                override fun writeConnectionEvents(events: ConnectionEvents?) = Unit
+
+                override fun writeLogs(messageList: LogIterator?) {
+                    if (messageList == null) return
+                    val batch = ArrayList<String>()
+                    while (messageList.hasNext()) {
+                        val entry = messageList.next()
+                        val msg = entry?.message?.trim().orEmpty()
+                        if (msg.isNotEmpty()) {
+                            Log.d("sing-box", msg)
+                            batch.add(msg)
+                        }
+                    }
+                    if (batch.isNotEmpty()) {
+                        tunHost.recordDiagnosticLogs("BOX", batch)
+                    }
+                }
+            }
+            val client = Libbox.newCommandClient(handler, options)
+            logClientRef.getAndSet(client)?.let { old -> runCatching { old.disconnect() } }
+            client.connect()
+        }.onFailure { err ->
+            Log.w("RealLibboxKernel", "Failed to subscribe sing-box logs", err)
+        }
     }
 
     override fun selectOutbound(groupTag: String, outboundTag: String): Result<Unit> = runCatching {
@@ -211,7 +264,9 @@ private class LibboxPlatformInterfaceImpl(
     private val onListenerChanged: (InterfaceUpdateListener?) -> Unit,
 ) : PlatformInterface {
 
-    override fun localDNSTransport(): LocalDNSTransport? = null
+    private val localDns = AndroidLocalDNSTransport(tunHost)
+
+    override fun localDNSTransport(): LocalDNSTransport = localDns
 
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
@@ -422,6 +477,77 @@ private class LibboxPlatformInterfaceImpl(
     override fun usePlatformBridge(): Boolean = false
 
     override fun createBridge(options: BridgeOptions?): BridgeSession? = null
+}
+
+private class AndroidLocalDNSTransport(
+    private val tunHost: VpnTunHost,
+) : LocalDNSTransport {
+
+    private val dnsExecutor = Executors.newCachedThreadPool()
+
+    override fun raw(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+    override fun exchange(ctx: ExchangeContext, message: ByteArray) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            error("raw DNS exchange requires Android 10+")
+        }
+        val network = tunHost.activePhysicalNetwork()
+        val signal = CancellationSignal()
+        ctx.onCancel(Func { signal.cancel() })
+
+        val latch = CountDownLatch(1)
+        val errorRef = AtomicReference<Throwable?>(null)
+
+        DnsResolver.getInstance().rawQuery(
+            network,
+            message,
+            DnsResolver.FLAG_EMPTY,
+            dnsExecutor,
+            signal,
+            object : DnsResolver.Callback<ByteArray> {
+                override fun onAnswer(answer: ByteArray, rcode: Int) {
+                    if (rcode == 0) {
+                        ctx.rawSuccess(answer)
+                    } else {
+                        ctx.errorCode(rcode)
+                    }
+                    latch.countDown()
+                }
+
+                override fun onError(error: DnsResolver.DnsException) {
+                    val cause = error.cause
+                    if (cause is ErrnoException) {
+                        ctx.errnoCode(cause.errno)
+                    } else {
+                        errorRef.set(error)
+                    }
+                    latch.countDown()
+                }
+            },
+        )
+
+        if (!latch.await(10, TimeUnit.SECONDS)) {
+            signal.cancel()
+            error("local DNS query timed out")
+        }
+        errorRef.get()?.let { throw it }
+    }
+
+    override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
+        val cleanDomain = domain.trimEnd('.')
+        val physicalNetwork = tunHost.activePhysicalNetwork()
+        val addresses = if (physicalNetwork != null) {
+            physicalNetwork.getAllByName(cleanDomain)
+        } else {
+            InetAddress.getAllByName(cleanDomain)
+        }
+        val filtered = when (network) {
+            "ip4" -> addresses.filterIsInstance<Inet4Address>()
+            "ip6" -> addresses.filterIsInstance<Inet6Address>()
+            else -> addresses.toList()
+        }
+        ctx.success(filtered.mapNotNull { it.hostAddress }.joinToString("\n"))
+    }
 }
 
 private class SimpleStringIterator(items: List<String>) : StringIterator {

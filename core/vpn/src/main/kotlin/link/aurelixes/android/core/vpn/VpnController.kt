@@ -53,6 +53,7 @@ interface VpnController {
 class AndroidVpnController(
     context: Context,
     private val configBuilder: SingBoxConfigBuilder = SingBoxConfigBuilder(),
+    private val enableDiagnosticLogs: Boolean = false,
     private val notificationCopyProvider: () -> VpnNotificationCopy,
 ) : VpnController {
 
@@ -61,6 +62,20 @@ class AndroidVpnController(
     private val diagnosticLogs = VpnDiagnosticLogStore(VpnDiagnosticLogStore.defaultFile(appContext.filesDir))
     private val mainHandler = Handler(Looper.getMainLooper())
     private val resetLatencyRunnable = Runnable { _isTestingLatency.value = false }
+    private val startTimeoutRunnable = Runnable {
+        if (_connectionState.value is VpnConnectionState.Starting) {
+            diagnosticLogs.append("ERR", "VPN start timed out after ${START_TIMEOUT_MS / 1000}s")
+            runCatching {
+                val stopIntent = Intent(appContext, AurelixVpnService::class.java).apply {
+                    action = VpnIpcContract.ACTION_STOP
+                }
+                appContext.startService(stopIntent)
+            }
+            _connectionState.value = VpnConnectionState.Failed(
+                AppNotice.KernelStartFailed(detailCode = "start_timeout"),
+            )
+        }
+    }
 
     private val _connectionState = MutableStateFlow<VpnConnectionState>(VpnConnectionState.Stopped)
     override val connectionState: StateFlow<VpnConnectionState> = _connectionState.asStateFlow()
@@ -124,6 +139,7 @@ class AndroidVpnController(
             localOptions = SingBoxLocalOptions(
                 cacheFilePath = cacheFilePath,
                 localRuleSetPaths = localRuleSets,
+                enableInfoLogs = enableDiagnosticLogs,
             ),
         )
         val effectiveJson = builtConfig.getOrElse {
@@ -134,6 +150,8 @@ class AndroidVpnController(
         }
 
         _connectionState.value = VpnConnectionState.Starting
+        mainHandler.removeCallbacks(startTimeoutRunnable)
+        mainHandler.postDelayed(startTimeoutRunnable, START_TIMEOUT_MS)
         val copy = notificationCopyProvider()
         val startIntent = Intent(appContext, AurelixVpnService::class.java).apply {
             action = VpnIpcContract.ACTION_START
@@ -149,6 +167,7 @@ class AndroidVpnController(
     }
 
     override suspend fun disconnect() {
+        mainHandler.removeCallbacks(startTimeoutRunnable)
         _connectionState.value = VpnConnectionState.Stopping
         val stopIntent = Intent(appContext, AurelixVpnService::class.java).apply {
             action = VpnIpcContract.ACTION_STOP
@@ -237,6 +256,9 @@ class AndroidVpnController(
             }
             else -> VpnConnectionState.Stopped
         }
+        if (stateName != VpnIpcContract.STATE_STARTING) {
+            mainHandler.removeCallbacks(startTimeoutRunnable)
+        }
         if (stateName == VpnIpcContract.STATE_STOPPED || stateName == VpnIpcContract.STATE_FAILED) {
             mainHandler.removeCallbacks(resetLatencyRunnable)
             _isTestingLatency.value = false
@@ -252,6 +274,7 @@ class AndroidVpnController(
     }
 
     private companion object {
+        const val START_TIMEOUT_MS = 15_000L
         const val URL_TEST_TIMEOUT_MS = 10_000L
     }
 }
