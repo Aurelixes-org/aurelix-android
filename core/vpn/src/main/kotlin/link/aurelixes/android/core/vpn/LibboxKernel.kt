@@ -34,6 +34,7 @@ interface VpnTunHost {
     fun findPackageByUid(uid: Int): String
     fun currentDefaultNetwork(): DefaultNetworkSnapshot?
     fun listNetworkInterfaces(): List<HostNetworkInterface>
+    fun recordDiagnosticLog(tag: String, message: String)
 }
 
 /**

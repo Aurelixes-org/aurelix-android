@@ -8,9 +8,15 @@
     <string name="auth_email_label">邮箱</string>
     <string name="auth_password_label">密码</string>
     <string name="auth_sign_in_cta">登录</string>
-    <string name="auth_oauth_cta">通过浏览器登录（OAuth）</string>
+    <string name="auth_oauth_cta">通过浏览器登录</string>
     <string name="auth_register_cta">还没有账号？前往注册</string>
     <string name="auth_signing_in">正在登录…</string>
+    <string name="splash_restoring">正在恢复会话与订阅…</string>
+
+    <!-- Bottom navigation -->
+    <string name="nav_connect">连接</string>
+    <string name="nav_nodes">节点</string>
+    <string name="nav_me">我的</string>
 
     <!-- Dashboard -->
     <string name="dashboard_title">Aurelix</string>
@@ -87,6 +93,14 @@
     <string name="bypass_title">分应用绕过</string>
     <string name="bypass_search_hint">搜索已安装应用…</string>
     <string name="bypass_empty">未找到匹配的应用。</string>
+
+    <!-- Diagnostic logs (debug-only, toggleable via ENABLE_DIAGNOSTIC_LOGS) -->
+    <string name="diagnostics_title">诊断日志</string>
+    <string name="diagnostics_debug_badge">调试</string>
+    <string name="diagnostics_empty">暂无日志记录。点击连接后可查看内核与网络诊断信息。</string>
+    <string name="diagnostics_copy">复制</string>
+    <string name="diagnostics_copy_all">复制全部日志</string>
+    <string name="diagnostics_clear">清空日志</string>
 
     <!-- In-app updater -->
     <string name="update_banner_title">发现新版本 v%1$s</string>

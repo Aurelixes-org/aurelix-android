@@ -302,12 +302,14 @@ private class LibboxPlatformInterfaceImpl(
 
         val pfd = builder.establish() ?: error("VpnService.Builder.establish() returned null")
         onTunEstablished(pfd)
+        tunHost.recordDiagnosticLog("TUN", "openTun fd=${pfd.fd} mtu=${options.mtu} autoRoute=${options.autoRoute}")
         return pfd.fd
     }
 
     override fun writeLog(message: String) {
         if (message.isNotBlank()) {
             Log.d("sing-box", message)
+            tunHost.recordDiagnosticLog("BOX", message)
         }
     }
 
@@ -329,12 +331,15 @@ private class LibboxPlatformInterfaceImpl(
         onListenerChanged(listener)
         val snapshot = tunHost.currentDefaultNetwork()
         if (snapshot != null) {
+            tunHost.recordDiagnosticLog("NET", "initial default iface=${snapshot.interfaceName} idx=${snapshot.interfaceIndex}")
             listener.updateDefaultInterface(
                 snapshot.interfaceName,
                 snapshot.interfaceIndex,
                 snapshot.isExpensive,
                 snapshot.isConstrained,
             )
+        } else {
+            tunHost.recordDiagnosticLog("WRN", "initial default network is null")
         }
     }
 

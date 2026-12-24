@@ -11,6 +11,7 @@ import link.aurelixes.android.core.shared.MembershipSummary
 import link.aurelixes.android.core.shared.TrafficBalance
 
 sealed interface AuthSessionState {
+    data object Restoring : AuthSessionState
     data object SignedOut : AuthSessionState
     data object Authenticating : AuthSessionState
     data class SignedIn(
@@ -40,12 +41,17 @@ class AuthSessionManager(
     @Volatile
     private var pendingOAuthSession: OAuthPkceSession? = null
 
-    private val _state = MutableStateFlow<AuthSessionState>(AuthSessionState.SignedOut)
+    private val _state = MutableStateFlow<AuthSessionState>(
+        if (tokenStore.readTokens() != null) AuthSessionState.Restoring else AuthSessionState.SignedOut,
+    )
     val state: StateFlow<AuthSessionState> = _state.asStateFlow()
 
     suspend fun restoreSession(): ServiceResult<AccountSummary?> {
-        val existing = tokenStore.readTokens() ?: return ServiceResult.Success(null)
-        _state.value = AuthSessionState.Authenticating
+        val existing = tokenStore.readTokens() ?: run {
+            _state.value = AuthSessionState.SignedOut
+            return ServiceResult.Success(null)
+        }
+        _state.value = AuthSessionState.Restoring
         return loadAccountIntoState(existing)
     }
 

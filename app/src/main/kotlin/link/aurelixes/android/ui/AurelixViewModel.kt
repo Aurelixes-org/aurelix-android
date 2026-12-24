@@ -51,6 +51,7 @@ data class AurelixUiState(
     val downloadProgress: Float? = null,
     val language: AppLanguage = AppLanguage.SYSTEM,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val diagnosticLogs: List<String> = emptyList(),
     val activeNotice: AppNotice? = null,
 )
 
@@ -74,6 +75,7 @@ class AurelixViewModel(
     private val downloadProgress = MutableStateFlow<Float?>(null)
     private val language = MutableStateFlow(loadStoredLanguage())
     private val themeMode = MutableStateFlow(loadStoredThemeMode())
+    private val diagnosticLogs = MutableStateFlow<List<String>>(emptyList())
 
     val uiState: StateFlow<AurelixUiState> = combine(
         combine(
@@ -100,8 +102,11 @@ class AurelixViewModel(
             language,
             themeMode,
         ) { checking, progress, lang, theme -> Quad(checking, progress, lang, theme) },
-        activeNotice,
-    ) { core, vpnMeta, m3, prefs, notice ->
+        combine(
+            diagnosticLogs,
+            activeNotice,
+        ) { logs, notice -> logs to notice },
+    ) { core, vpnMeta, m3, prefs, extra ->
         val vpnNotice = (core.third as? VpnConnectionState.Failed)?.notice
         AurelixUiState(
             authState = core.first,
@@ -121,12 +126,14 @@ class AurelixViewModel(
             downloadProgress = prefs.second,
             language = prefs.third,
             themeMode = prefs.fourth,
-            activeNotice = notice ?: vpnNotice,
+            diagnosticLogs = extra.first,
+            activeNotice = extra.second ?: vpnNotice,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000),
         initialValue = AurelixUiState(
+            authState = authSessionManager.state.value,
             isKernelBundled = isKernelBundled,
             bypassPackages = bypassPackages.value,
             language = language.value,
@@ -250,6 +257,15 @@ class AurelixViewModel(
         viewModelScope.launch {
             vpnController.runUrlTest(SingBoxConfigBuilder.DEFAULT_PROXY_TAG)
         }
+    }
+
+    fun refreshDiagnosticLogs() {
+        diagnosticLogs.value = vpnController.readDiagnosticLogs()
+    }
+
+    fun clearDiagnosticLogs() {
+        vpnController.clearDiagnosticLogs()
+        diagnosticLogs.value = emptyList()
     }
 
     fun loadDevices() {

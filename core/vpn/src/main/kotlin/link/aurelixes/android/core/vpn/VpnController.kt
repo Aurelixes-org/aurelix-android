@@ -40,6 +40,8 @@ interface VpnController {
     suspend fun setBypassPackages(bypassPackages: Set<String>)
     suspend fun selectNode(nodeId: String)
     suspend fun runUrlTest(groupTag: String = SingBoxConfigBuilder.DEFAULT_PROXY_TAG)
+    fun readDiagnosticLogs(): List<String> = emptyList()
+    fun clearDiagnosticLogs() = Unit
 }
 
 /**
@@ -54,6 +56,7 @@ class AndroidVpnController(
 
     private val appContext = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true }
+    private val diagnosticLogs = VpnDiagnosticLogStore(VpnDiagnosticLogStore.defaultFile(appContext.filesDir))
 
     private val _connectionState = MutableStateFlow<VpnConnectionState>(VpnConnectionState.Stopped)
     override val connectionState: StateFlow<VpnConnectionState> = _connectionState.asStateFlow()
@@ -193,6 +196,12 @@ class AndroidVpnController(
             putExtra(VpnIpcContract.EXTRA_GROUP_TAG, groupTag)
         }
         appContext.startService(intent)
+    }
+
+    override fun readDiagnosticLogs(): List<String> = diagnosticLogs.readLines()
+
+    override fun clearDiagnosticLogs() {
+        diagnosticLogs.clear()
     }
 
     private fun handleStateBroadcast(intent: Intent) {

@@ -8,9 +8,15 @@
     <string name="auth_email_label">Email</string>
     <string name="auth_password_label">Password</string>
     <string name="auth_sign_in_cta">Sign In</string>
-    <string name="auth_oauth_cta">Continue with Browser (OAuth)</string>
+    <string name="auth_oauth_cta">Continue with Browser</string>
     <string name="auth_register_cta">Create an account</string>
     <string name="auth_signing_in">Signing in…</string>
+    <string name="splash_restoring">Restoring session…</string>
+
+    <!-- Bottom navigation -->
+    <string name="nav_connect">Connect</string>
+    <string name="nav_nodes">Nodes</string>
+    <string name="nav_me">Me</string>
 
     <!-- Dashboard -->
     <string name="dashboard_title">Aurelix</string>
@@ -87,6 +93,14 @@
     <string name="bypass_title">Per-App Bypass</string>
     <string name="bypass_search_hint">Search installed apps…</string>
     <string name="bypass_empty">No matching apps found.</string>
+
+    <!-- Diagnostic logs (debug-only, toggleable via ENABLE_DIAGNOSTIC_LOGS) -->
+    <string name="diagnostics_title">Diagnostic Logs</string>
+    <string name="diagnostics_debug_badge">Debug</string>
+    <string name="diagnostics_empty">No logs recorded yet. Tap Connect to capture kernel logs.</string>
+    <string name="diagnostics_copy">Copy</string>
+    <string name="diagnostics_copy_all">Copy All Logs</string>
+    <string name="diagnostics_clear">Clear</string>
 
     <!-- In-app updater -->
     <string name="update_banner_title">Update available: v%1$s</string>

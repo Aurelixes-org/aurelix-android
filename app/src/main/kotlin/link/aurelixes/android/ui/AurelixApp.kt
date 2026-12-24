@@ -37,10 +37,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
@@ -48,10 +52,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -77,16 +85,22 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import link.aurelixes.android.BuildConfig
 import link.aurelixes.android.R
@@ -118,6 +132,9 @@ private object Routes {
     const val SETTINGS = "settings"
     const val DEVICES = "devices"
     const val BYPASS = "bypass"
+    const val DIAGNOSTICS = "diagnostics"
+
+    val topLevelTabs = setOf(DASHBOARD, NODES, SETTINGS)
 }
 
 @Composable
@@ -143,6 +160,10 @@ fun AurelixApp(
                 color = AurelixTheme.colors.canvas,
             ) {
                 when (state.authState) {
+                    AuthSessionState.Restoring -> {
+                        RestoringSplashScreen()
+                    }
+
                     AuthSessionState.SignedOut,
                     AuthSessionState.Authenticating,
                     -> {
@@ -162,78 +183,226 @@ fun AurelixApp(
 
                     is AuthSessionState.SignedIn -> {
                         val navController = rememberNavController()
-                        NavHost(
-                            navController = navController,
-                            startDestination = Routes.DASHBOARD,
-                        ) {
-                            composable(Routes.DASHBOARD) {
-                                DashboardScreen(
-                                    state = state,
-                                    onToggleConnect = onRequestToggleVpn,
-                                    onSelectRoutingMode = viewModel::setRoutingMode,
-                                    onSelectMembership = viewModel::selectMembership,
-                                    onOpenNodes = { navController.navigate(Routes.NODES) },
-                                    onOpenSettings = { navController.navigate(Routes.SETTINGS) },
-                                    onOpenDevices = {
-                                        viewModel.loadDevices()
-                                        navController.navigate(Routes.DEVICES)
-                                    },
-                                    onOpenPricing = onOpenPricingPage,
-                                    onDownloadUpdate = onDownloadAndInstallUpdate,
-                                    onRefreshProfile = { viewModel.refreshProfile(force = false) },
-                                )
+                        val navBackStackEntry by navController.currentBackStackEntryAsState()
+                        val currentRoute = navBackStackEntry?.destination?.route ?: Routes.DASHBOARD
+                        val showBottomBar = currentRoute in Routes.topLevelTabs
+                        val colors = AurelixTheme.colors
+
+                        val navigateToTab: (String) -> Unit = { route ->
+                            navController.navigate(route) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
                             }
-                            composable(Routes.NODES) {
-                                NodesScreen(
-                                    state = state,
-                                    onBack = { navController.popBackStack() },
-                                    onRefresh = { viewModel.refreshProfile(force = false) },
-                                    onRunLatencyTest = viewModel::runLatencyTest,
-                                    onSelectAuto = {
-                                        viewModel.selectAutoNode()
-                                        navController.popBackStack()
-                                    },
-                                    onSelectNode = { groupId, nodeId ->
-                                        viewModel.selectNode(groupId, nodeId)
-                                        navController.popBackStack()
-                                    },
-                                )
-                            }
-                            composable(Routes.SETTINGS) {
-                                SettingsScreen(
-                                    state = state,
-                                    onBack = { navController.popBackStack() },
-                                    onOpenDevices = {
-                                        viewModel.loadDevices()
-                                        navController.navigate(Routes.DEVICES)
-                                    },
-                                    onOpenBypass = { navController.navigate(Routes.BYPASS) },
-                                    onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
-                                    onDownloadUpdate = onDownloadAndInstallUpdate,
-                                    onSelectLanguage = viewModel::setLanguage,
-                                    onSelectTheme = viewModel::setThemeMode,
-                                    onSignOut = viewModel::signOut,
-                                )
-                            }
-                            composable(Routes.DEVICES) {
-                                DevicesScreen(
-                                    state = state,
-                                    onBack = { navController.popBackStack() },
-                                    onRefresh = viewModel::loadDevices,
-                                    onUnbindDevice = viewModel::unbindDevice,
-                                )
-                            }
-                            composable(Routes.BYPASS) {
-                                BypassAppsScreen(
-                                    bypassPackages = state.bypassPackages,
-                                    onBack = { navController.popBackStack() },
-                                    onTogglePackage = viewModel::toggleBypassPackage,
-                                )
+                        }
+
+                        Scaffold(
+                            containerColor = colors.canvas,
+                            bottomBar = {
+                                if (showBottomBar) {
+                                    Column {
+                                        HorizontalDivider(
+                                            thickness = AurelixMetrics.hairline,
+                                            color = colors.rule,
+                                        )
+                                        NavigationBar(
+                                            containerColor = colors.surface,
+                                            tonalElevation = 0.dp,
+                                        ) {
+                                            val itemColors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = colors.accentText,
+                                                selectedTextColor = colors.ink,
+                                                indicatorColor = colors.accent.copy(alpha = 0.22f),
+                                                unselectedIconColor = colors.inkMuted,
+                                                unselectedTextColor = colors.inkMuted,
+                                            )
+                                            NavigationBarItem(
+                                                selected = currentRoute == Routes.DASHBOARD,
+                                                onClick = { navigateToTab(Routes.DASHBOARD) },
+                                                icon = { Icon(Icons.Default.Bolt, contentDescription = null) },
+                                                label = { Text(stringResource(R.string.nav_connect)) },
+                                                colors = itemColors,
+                                            )
+                                            NavigationBarItem(
+                                                selected = currentRoute == Routes.NODES,
+                                                onClick = { navigateToTab(Routes.NODES) },
+                                                icon = { Icon(Icons.Default.Public, contentDescription = null) },
+                                                label = { Text(stringResource(R.string.nav_nodes)) },
+                                                colors = itemColors,
+                                            )
+                                            NavigationBarItem(
+                                                selected = currentRoute == Routes.SETTINGS,
+                                                onClick = { navigateToTab(Routes.SETTINGS) },
+                                                icon = { Icon(Icons.Default.Person, contentDescription = null) },
+                                                label = { Text(stringResource(R.string.nav_me)) },
+                                                colors = itemColors,
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                        ) { outerPadding ->
+                            NavHost(
+                                navController = navController,
+                                startDestination = Routes.DASHBOARD,
+                                modifier = Modifier.padding(bottom = outerPadding.calculateBottomPadding()),
+                            ) {
+                                composable(Routes.DASHBOARD) {
+                                    DashboardScreen(
+                                        state = state,
+                                        onToggleConnect = onRequestToggleVpn,
+                                        onSelectRoutingMode = viewModel::setRoutingMode,
+                                        onSelectMembership = viewModel::selectMembership,
+                                        onOpenNodes = { navigateToTab(Routes.NODES) },
+                                        onOpenDevices = {
+                                            viewModel.loadDevices()
+                                            navController.navigate(Routes.DEVICES)
+                                        },
+                                        onOpenPricing = onOpenPricingPage,
+                                        onDownloadUpdate = onDownloadAndInstallUpdate,
+                                        onRefreshProfile = { viewModel.refreshProfile(force = false) },
+                                    )
+                                }
+                                composable(Routes.NODES) {
+                                    NodesScreen(
+                                        state = state,
+                                        onRefresh = { viewModel.refreshProfile(force = false) },
+                                        onRunLatencyTest = viewModel::runLatencyTest,
+                                        onSelectAuto = {
+                                            viewModel.selectAutoNode()
+                                            navigateToTab(Routes.DASHBOARD)
+                                        },
+                                        onSelectNode = { groupId, nodeId ->
+                                            viewModel.selectNode(groupId, nodeId)
+                                            navigateToTab(Routes.DASHBOARD)
+                                        },
+                                    )
+                                }
+                                composable(Routes.SETTINGS) {
+                                    SettingsScreen(
+                                        state = state,
+                                        onOpenDevices = {
+                                            viewModel.loadDevices()
+                                            navController.navigate(Routes.DEVICES)
+                                        },
+                                        onOpenBypass = { navController.navigate(Routes.BYPASS) },
+                                        onOpenDiagnostics = {
+                                            viewModel.refreshDiagnosticLogs()
+                                            navController.navigate(Routes.DIAGNOSTICS)
+                                        },
+                                        onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
+                                        onDownloadUpdate = onDownloadAndInstallUpdate,
+                                        onSelectLanguage = viewModel::setLanguage,
+                                        onSelectTheme = viewModel::setThemeMode,
+                                        onSignOut = viewModel::signOut,
+                                    )
+                                }
+                                composable(Routes.DEVICES) {
+                                    DevicesScreen(
+                                        state = state,
+                                        onBack = { navController.popBackStack() },
+                                        onRefresh = viewModel::loadDevices,
+                                        onUnbindDevice = viewModel::unbindDevice,
+                                    )
+                                }
+                                composable(Routes.BYPASS) {
+                                    BypassAppsScreen(
+                                        bypassPackages = state.bypassPackages,
+                                        onBack = { navController.popBackStack() },
+                                        onTogglePackage = viewModel::toggleBypassPackage,
+                                    )
+                                }
+                                if (BuildConfig.ENABLE_DIAGNOSTIC_LOGS) {
+                                    composable(Routes.DIAGNOSTICS) {
+                                        DiagnosticsLogScreen(
+                                            logs = state.diagnosticLogs,
+                                            onBack = { navController.popBackStack() },
+                                            onRefresh = viewModel::refreshDiagnosticLogs,
+                                            onClear = viewModel::clearDiagnosticLogs,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RestoringSplashScreen() {
+    val colors = AurelixTheme.colors
+    val pulseTransition = rememberInfiniteTransition(label = "splashPulse")
+    val haloScale by pulseTransition.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 1.14f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "splashHaloScale",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.canvas),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .size(92.dp)
+                        .graphicsLayer {
+                            scaleX = haloScale
+                            scaleY = haloScale
+                        }
+                        .clip(RoundedCornerShape(26.dp))
+                        .border(
+                            width = 1.5.dp,
+                            color = colors.accent.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(26.dp),
+                        ),
+                )
+                Image(
+                    painter = painterResource(R.drawable.ic_aurelix_mark),
+                    contentDescription = stringResource(R.string.app_name),
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(RoundedCornerShape(18.dp)),
+                )
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colors.ink,
+                )
+                Text(
+                    text = stringResource(R.string.splash_restoring),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.inkMuted,
+                )
+            }
+
+            CircularProgressIndicator(
+                strokeWidth = 2.dp,
+                color = colors.accent,
+                trackColor = colors.rule,
+                modifier = Modifier.size(24.dp),
+            )
         }
     }
 }
@@ -434,7 +603,6 @@ private fun DashboardScreen(
     onSelectRoutingMode: (RoutingMode) -> Unit,
     onSelectMembership: (String) -> Unit,
     onOpenNodes: () -> Unit,
-    onOpenSettings: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenPricing: () -> Unit,
     onDownloadUpdate: () -> Unit,
@@ -452,10 +620,22 @@ private fun DashboardScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = stringResource(R.string.dashboard_title),
-                        color = colors.ink,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_aurelix_mark),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(7.dp)),
+                        )
+                        Text(
+                            text = stringResource(R.string.dashboard_title),
+                            color = colors.ink,
+                        )
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.canvas),
                 actions = {
@@ -477,13 +657,6 @@ private fun DashboardScreen(
                             modifier = Modifier.graphicsLayer {
                                 rotationZ = if (state.isRefreshingProfile) refreshAngle else 0f
                             },
-                        )
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = stringResource(R.string.settings_title),
-                            tint = colors.inkSecondary,
                         )
                     }
                 },
@@ -1096,7 +1269,6 @@ private fun formatDuration(totalSeconds: Long): String {
 @Composable
 private fun NodesScreen(
     state: AurelixUiState,
-    onBack: () -> Unit,
     onRefresh: () -> Unit,
     onRunLatencyTest: () -> Unit,
     onSelectAuto: () -> Unit,
@@ -1110,15 +1282,6 @@ private fun NodesScreen(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.nodes_screen_title), color = colors.ink) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back),
-                            tint = colors.ink,
-                        )
-                    }
-                },
                 actions = {
                     TextButton(
                         onClick = onRunLatencyTest,
@@ -1308,9 +1471,9 @@ private fun NodeRow(
 @Composable
 private fun SettingsScreen(
     state: AurelixUiState,
-    onBack: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenBypass: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
@@ -1325,16 +1488,7 @@ private fun SettingsScreen(
         containerColor = colors.canvas,
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.settings_title), color = colors.ink) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back),
-                            tint = colors.ink,
-                        )
-                    }
-                },
+                title = { Text(stringResource(R.string.nav_me), color = colors.ink) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.canvas),
             )
         },
@@ -1411,6 +1565,45 @@ private fun SettingsScreen(
                         contentDescription = null,
                         tint = colors.inkMuted,
                     )
+                }
+            }
+
+            if (BuildConfig.ENABLE_DIAGNOSTIC_LOGS) {
+                VantagePanel(modifier = Modifier.clickable(onClick = onOpenDiagnostics)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = AurelixMetrics.minTouchTarget),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.BugReport,
+                                contentDescription = null,
+                                tint = colors.warning,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.diagnostics_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.ink,
+                            )
+                            Text(
+                                text = stringResource(R.string.diagnostics_debug_badge),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.warning,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.inkMuted,
+                        )
+                    }
                 }
             }
 
@@ -1886,6 +2079,141 @@ private fun BypassAppsScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DiagnosticsLogScreen(
+    logs: List<String>,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val colors = AurelixTheme.colors
+    val clipboard = LocalClipboardManager.current
+
+    Scaffold(
+        containerColor = colors.canvas,
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.diagnostics_title), color = colors.ink) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back),
+                            tint = colors.ink,
+                        )
+                    }
+                },
+                actions = {
+                    TextButton(
+                        onClick = { clipboard.setText(AnnotatedString(logs.joinToString("\n"))) },
+                        enabled = logs.isNotEmpty(),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.diagnostics_copy),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (logs.isNotEmpty()) colors.accentText else colors.inkMuted,
+                        )
+                    }
+                    IconButton(onClick = onRefresh) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = stringResource(R.string.nodes_refresh),
+                            tint = colors.inkSecondary,
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.canvas),
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(AurelixMetrics.cardRadius))
+                    .background(colors.paper)
+                    .border(
+                        width = AurelixMetrics.hairline,
+                        color = colors.rule,
+                        shape = RoundedCornerShape(AurelixMetrics.cardRadius),
+                    )
+                    .padding(12.dp),
+            ) {
+                if (logs.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = stringResource(R.string.diagnostics_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkMuted,
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        items(logs.size) { index ->
+                            val line = logs[index]
+                            val lineColor = when {
+                                line.contains("[ERR]") || line.contains("ERROR", ignoreCase = true) -> colors.danger
+                                line.contains("[WRN]") || line.contains("WARN", ignoreCase = true) -> colors.warning
+                                line.contains("[NET]") || line.contains("[TUN]") -> colors.success
+                                else -> colors.inkSecondary
+                            }
+                            Text(
+                                text = line,
+                                color = lineColor,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onClear,
+                    enabled = logs.isNotEmpty(),
+                    shape = CircleShape,
+                    border = BorderStroke(AurelixMetrics.hairline, colors.buttonBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = AurelixMetrics.minTouchTarget),
+                ) {
+                    Text(text = stringResource(R.string.diagnostics_clear), color = colors.ink)
+                }
+                Button(
+                    onClick = { clipboard.setText(AnnotatedString(logs.joinToString("\n"))) },
+                    enabled = logs.isNotEmpty(),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = colors.accentInk,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = AurelixMetrics.minTouchTarget),
+                ) {
+                    Text(text = stringResource(R.string.diagnostics_copy_all))
                 }
             }
         }

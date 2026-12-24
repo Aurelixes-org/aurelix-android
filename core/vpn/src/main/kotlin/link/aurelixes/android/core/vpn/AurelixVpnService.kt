@@ -42,6 +42,9 @@ class AurelixVpnService : VpnService(), VpnTunHost {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val kernel: LibboxKernel = LibboxKernelFactory.create()
+    private val diagnosticLogs: VpnDiagnosticLogStore by lazy {
+        VpnDiagnosticLogStore(VpnDiagnosticLogStore.defaultFile(filesDir))
+    }
 
     @Volatile
     private var currentState: String = VpnIpcContract.STATE_STOPPED
@@ -86,6 +89,10 @@ class AurelixVpnService : VpnService(), VpnTunHost {
 
     override fun findPackageByUid(uid: Int): String =
         runCatching { packageManager.getPackagesForUid(uid)?.firstOrNull().orEmpty() }.getOrDefault("")
+
+    override fun recordDiagnosticLog(tag: String, message: String) {
+        diagnosticLogs.append(tag, message)
+    }
 
     override fun currentDefaultNetwork(): DefaultNetworkSnapshot? {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -279,17 +286,20 @@ class AurelixVpnService : VpnService(), VpnTunHost {
         }
 
         serviceScope.launch {
+            diagnosticLogs.append("VPN", "start mode=${mode.wireValue} node=${selectedNode ?: "AUTO"} bypass=${currentBypassPackages.size}")
             registerDefaultNetworkCallback()
             val startResult = kernel.start(configJson = configJson, tunHost = this@AurelixVpnService)
             if (startResult.isSuccess) {
                 connectedAtEpochMs = System.currentTimeMillis()
                 currentState = VpnIpcContract.STATE_CONNECTED
+                diagnosticLogs.append("VPN", "connected")
                 updateForegroundNotification(selectedNode)
                 broadcastState()
             } else {
                 val err = startResult.exceptionOrNull()
                 Log.e("AurelixVpnService", "Failed to start sing-box kernel", err)
                 val reason = err?.message?.take(160) ?: "kernel_start_failed"
+                diagnosticLogs.append("ERR", reason)
                 teardownTunnel()
                 currentState = VpnIpcContract.STATE_FAILED
                 broadcastState(errorCode = reason)
@@ -386,6 +396,7 @@ class AurelixVpnService : VpnService(), VpnTunHost {
         if (interfaceIndex <= 0) return
 
         runCatching { setUnderlyingNetworks(arrayOf(network)) }
+        diagnosticLogs.append("NET", "default iface=$interfaceName idx=$interfaceIndex")
 
         val isExpensive = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
         val isConstrained = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED) == false
