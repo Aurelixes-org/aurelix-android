@@ -310,4 +310,38 @@ class CoreServiceSkeletonTest {
             cacheDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun oauthSessionSurvivesProcessRestartAndRestoresOfflineFromCache() = runTest {
+        val store = InMemoryTokenStore()
+        val hwidProvider = Sha256HwidProvider(store, uuidGenerator = { "oauth-dev-uuid" })
+        val liveApi = FakeDevAurelixApi(clockEpochMs = { 1_700_000_000_000L })
+
+        // Process 1 starts OAuth (persists PKCE session to store)
+        val firstManager = AuthSessionManager(liveApi, store, hwidProvider, clockEpochMs = { 1_700_000_000_000L })
+        val authorizeUrl = firstManager.startOAuthSession()
+        val stateParam = authorizeUrl.substringAfter("state=").substringBefore("&")
+
+        // Process 2 (fresh AuthSessionManager after process death) completes callback using persisted PKCE session
+        val secondManager = AuthSessionManager(liveApi, store, hwidProvider, clockEpochMs = { 1_700_000_000_000L })
+        val callbackResult = secondManager.completeOAuthCallback(
+            code = "a".repeat(40),
+            state = stateParam,
+        )
+        assertTrue(callbackResult is ServiceResult.Success)
+        assertNotNull(store.readTokens())
+        assertNotNull(store.readCachedAccountSummary())
+        assertEquals(null, store.readPendingOAuthSession())
+
+        // Process 3 cold-starts while network is unavailable: stays SignedIn via cached AccountSummary
+        val offlineApi = object : AurelixApi by liveApi {
+            override suspend fun fetchAccount(accessToken: String) =
+                ServiceResult.Failure(AurelixServiceError.NetworkUnavailable)
+        }
+        val offlineManager = AuthSessionManager(offlineApi, store, hwidProvider, clockEpochMs = { 1_700_000_000_000L })
+        val restored = offlineManager.restoreSession()
+        assertTrue(restored is ServiceResult.Success)
+        assertTrue(offlineManager.state.value is AuthSessionState.SignedIn)
+        assertNotNull(store.readTokens())
+    }
 }

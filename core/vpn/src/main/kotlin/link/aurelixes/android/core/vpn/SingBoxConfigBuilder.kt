@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import link.aurelixes.android.core.shared.RoutingMode
+import java.net.URI
 
 data class SingBoxLocalOptions(
     val tunStack: String = "gvisor",
@@ -20,9 +21,10 @@ data class SingBoxLocalOptions(
 )
 
 /**
- * Builds effective Android `sing-box` JSON configurations from a Control-issued subscription
- * template by injecting local Android TUN `inbounds`, leak-free `dns`, `experimental.cache_file`,
- * and applying Aurelix's three routing modes (`RULE` / `GLOBAL` / `DIRECT`).
+ * Builds effective Android `sing-box` (v1.14+) JSON configurations from a Control-issued
+ * subscription template by injecting local Android TUN `inbounds`, normalizing legacy 1.11
+ * DNS/outbound/route syntax to 1.14 schema, injecting `experimental.cache_file`, and applying
+ * Aurelix's three routing modes (`RULE` / `GLOBAL` / `DIRECT`).
  */
 class SingBoxConfigBuilder(
     private val json: Json = Json {
@@ -62,7 +64,7 @@ class SingBoxConfigBuilder(
             localRuleSetPaths = localOptions.localRuleSetPaths,
         )
 
-        val updatedOutbounds = updateSelectorDefault(
+        val updatedOutbounds = normalizeOutbounds(
             existingOutbounds = rootObject["outbounds"]?.jsonArray,
             proxyOutboundTag = proxyOutboundTag,
             selectedNodeId = selectedNodeId,
@@ -133,16 +135,36 @@ class SingBoxConfigBuilder(
         if (existingDns != null) {
             return buildJsonObject {
                 existingDns.forEach { (key, value) ->
-                    if (key == "final" && routingMode == RoutingMode.DIRECT) {
-                        put(key, JsonPrimitive("dns_direct"))
-                    } else {
-                        put(key, value)
+                    when (key) {
+                        "servers" -> {
+                            val servers = (value as? JsonArray)?.map { elem ->
+                                val obj = elem as? JsonObject ?: return@map elem
+                                normalizeDnsServer(obj, directOutboundTag)
+                            }
+                            if (servers != null) put(key, JsonArray(servers)) else put(key, value)
+                        }
+                        "rules" -> {
+                            // `outbound` DNS rule item was removed in sing-box 1.12+
+                            // (replaced by `route.default_domain_resolver`).
+                            val rules = (value as? JsonArray)?.filterNot { elem ->
+                                (elem as? JsonObject)?.containsKey("outbound") == true
+                            }
+                            if (rules != null) put(key, JsonArray(rules)) else put(key, value)
+                        }
+                        "final" -> {
+                            if (routingMode == RoutingMode.DIRECT) {
+                                put(key, JsonPrimitive(DNS_DIRECT_TAG))
+                            } else {
+                                put(key, value)
+                            }
+                        }
+                        else -> put(key, value)
                     }
                 }
                 if (!existingDns.containsKey("final")) {
                     put(
                         "final",
-                        JsonPrimitive(if (routingMode == RoutingMode.DIRECT) "dns_direct" else "dns_remote"),
+                        JsonPrimitive(if (routingMode == RoutingMode.DIRECT) DNS_DIRECT_TAG else DNS_REMOTE_TAG),
                     )
                 }
             }
@@ -154,16 +176,17 @@ class SingBoxConfigBuilder(
                 buildJsonArray {
                     add(
                         buildJsonObject {
-                            put("tag", JsonPrimitive("dns_remote"))
-                            put("address", JsonPrimitive("https://1.1.1.1/dns-query"))
+                            put("type", JsonPrimitive("https"))
+                            put("tag", JsonPrimitive(DNS_REMOTE_TAG))
+                            put("server", JsonPrimitive("1.1.1.1"))
                             put("detour", JsonPrimitive(proxyOutboundTag))
                         },
                     )
                     add(
                         buildJsonObject {
-                            put("tag", JsonPrimitive("dns_direct"))
-                            put("address", JsonPrimitive("https://223.5.5.5/dns-query"))
-                            put("detour", JsonPrimitive(directOutboundTag))
+                            put("type", JsonPrimitive("https"))
+                            put("tag", JsonPrimitive(DNS_DIRECT_TAG))
+                            put("server", JsonPrimitive("223.5.5.5"))
                         },
                     )
                 },
@@ -173,25 +196,82 @@ class SingBoxConfigBuilder(
                 buildJsonArray {
                     add(
                         buildJsonObject {
-                            put("outbound", JsonPrimitive("any"))
-                            put("server", JsonPrimitive("dns_direct"))
-                        },
-                    )
-                    add(
-                        buildJsonObject {
                             put(
                                 "domain_suffix",
                                 buildJsonArray {
                                     DIRECT_DOMAIN_SUFFIXES.forEach { add(JsonPrimitive(it)) }
                                 },
                             )
-                            put("server", JsonPrimitive("dns_direct"))
+                            put("server", JsonPrimitive(DNS_DIRECT_TAG))
                         },
                     )
                 },
             )
-            put("final", JsonPrimitive(if (routingMode == RoutingMode.DIRECT) "dns_direct" else "dns_remote"))
+            put("final", JsonPrimitive(if (routingMode == RoutingMode.DIRECT) DNS_DIRECT_TAG else DNS_REMOTE_TAG))
             put("strategy", JsonPrimitive("ipv4_only"))
+        }
+    }
+
+    /**
+     * Converts legacy sing-box 1.11 DNS server objects (`address: "https://1.1.1.1/dns-query"`)
+     * into sing-box 1.12+/1.14 typed DNS servers (`type: "https"`, `server: "1.1.1.1"`), and strips
+     * redundant `"detour": "DIRECT"` which sing-box 1.12+ rejects for empty direct outbounds.
+     */
+    private fun normalizeDnsServer(
+        serverObj: JsonObject,
+        directOutboundTag: String,
+    ): JsonObject {
+        val hasType = serverObj.containsKey("type")
+        val legacyAddress = serverObj["address"]?.jsonPrimitive?.content
+
+        if (hasType || legacyAddress.isNullOrBlank()) {
+            return buildJsonObject {
+                serverObj.forEach { (k, v) ->
+                    val isDirectDetour = k == "detour" &&
+                        (v as? JsonPrimitive)?.content.equals(directOutboundTag, ignoreCase = true)
+                    if (!isDirectDetour) {
+                        put(k, v)
+                    }
+                }
+            }
+        }
+
+        val (dnsType, host, path) = parseLegacyDnsAddress(legacyAddress)
+        return buildJsonObject {
+            put("type", JsonPrimitive(dnsType))
+            serverObj["tag"]?.let { put("tag", it) }
+            put("server", JsonPrimitive(host))
+            if (!path.isNullOrBlank() && path != "/dns-query") {
+                put("path", JsonPrimitive(path))
+            }
+            serverObj.forEach { (k, v) ->
+                if (k == "address" || k == "tag" || k == "type" || k == "server") return@forEach
+                val isDirectDetour = k == "detour" &&
+                    (v as? JsonPrimitive)?.content.equals(directOutboundTag, ignoreCase = true)
+                if (!isDirectDetour) {
+                    put(k, v)
+                }
+            }
+        }
+    }
+
+    private fun parseLegacyDnsAddress(address: String): Triple<String, String, String?> {
+        val trimmed = address.trim()
+        return runCatching {
+            val uri = URI(trimmed)
+            val scheme = uri.scheme?.lowercase()
+            val host = uri.host
+            if (!scheme.isNullOrBlank() && !host.isNullOrBlank()) {
+                val type = when (scheme) {
+                    "https", "h3", "tls", "quic", "tcp", "udp" -> scheme
+                    else -> "udp"
+                }
+                Triple(type, host, uri.rawPath?.takeIf { it.isNotBlank() && it != "/" })
+            } else {
+                Triple("udp", trimmed, null)
+            }
+        }.getOrElse {
+            Triple("udp", trimmed, null)
         }
     }
 
@@ -204,7 +284,7 @@ class SingBoxConfigBuilder(
     ): JsonObject = buildJsonObject {
         existingRoute?.forEach { (key, value) ->
             when (key) {
-                "final", "rules", "auto_detect_interface" -> Unit
+                "final", "rules", "auto_detect_interface", "default_domain_resolver" -> Unit
                 "rule_set" -> {
                     val rewritten = rewriteRuleSets(value as? JsonArray, localRuleSetPaths)
                     if (rewritten != null) put(key, rewritten)
@@ -213,6 +293,7 @@ class SingBoxConfigBuilder(
             }
         }
         put("auto_detect_interface", JsonPrimitive(true))
+        put("default_domain_resolver", JsonPrimitive(DNS_DIRECT_TAG))
 
         val baseSystemRules = buildJsonArray {
             add(buildJsonObject { put("action", JsonPrimitive("sniff")) })
@@ -227,7 +308,10 @@ class SingBoxConfigBuilder(
         when (routingMode) {
             RoutingMode.RULE -> {
                 put("final", JsonPrimitive(proxyOutboundTag))
-                put("rules", existingRoute?.get("rules") ?: baseSystemRules)
+                val normalizedRules = (existingRoute?.get("rules") as? JsonArray)
+                    ?.let(::normalizeRouteRules)
+                    ?: baseSystemRules
+                put("rules", normalizedRules)
             }
             RoutingMode.GLOBAL -> {
                 put("final", JsonPrimitive(proxyOutboundTag))
@@ -260,6 +344,27 @@ class SingBoxConfigBuilder(
                 put("rules", baseSystemRules)
             }
         }
+    }
+
+    /**
+     * Rewrites legacy `outbound: "BLOCK"` route rules into `action: "reject"` for sing-box 1.13+.
+     */
+    private fun normalizeRouteRules(rules: JsonArray): JsonArray {
+        val transformed = rules.map { elem ->
+            val obj = elem as? JsonObject ?: return@map elem
+            val outbound = (obj["outbound"] as? JsonPrimitive)?.content
+            if (outbound.equals("BLOCK", ignoreCase = true)) {
+                buildJsonObject {
+                    obj.forEach { (k, v) ->
+                        if (k != "outbound") put(k, v)
+                    }
+                    put("action", JsonPrimitive("reject"))
+                }
+            } else {
+                obj
+            }
+        }
+        return JsonArray(transformed)
     }
 
     private fun rewriteRuleSets(
@@ -307,38 +412,60 @@ class SingBoxConfigBuilder(
         )
     }
 
-    private fun updateSelectorDefault(
+    /**
+     * Removes legacy `block` / `dns` outbounds (removed in sing-box 1.13+) and updates the primary
+     * selector's `default` tag to the user's chosen node.
+     */
+    private fun normalizeOutbounds(
         existingOutbounds: JsonArray?,
         proxyOutboundTag: String,
         selectedNodeId: String?,
     ): JsonArray? {
-        if (existingOutbounds == null || selectedNodeId.isNullOrBlank()) {
-            return existingOutbounds
-        }
-        val transformed = existingOutbounds.map { element ->
-            val obj = element as? JsonObject ?: return@map element
+        if (existingOutbounds == null) return null
+        val filtered = existingOutbounds.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull element
             val type = obj["type"]?.jsonPrimitive?.content
+            if (type == "block" || type == "dns") {
+                return@mapNotNull null
+            }
             val tag = obj["tag"]?.jsonPrimitive?.content
-            if (type == "selector" && tag == proxyOutboundTag) {
-                buildJsonObject {
-                    obj.forEach { (key, value) ->
-                        if (key != "default") {
-                            put(key, value)
+            val shouldUpdateDefault = type == "selector" &&
+                tag == proxyOutboundTag &&
+                !selectedNodeId.isNullOrBlank()
+            val hasBlockRef = (obj["outbounds"] as? JsonArray)?.any {
+                (it as? JsonPrimitive)?.content.equals("BLOCK", ignoreCase = true)
+            } == true
+
+            if (!shouldUpdateDefault && !hasBlockRef) {
+                return@mapNotNull obj
+            }
+            buildJsonObject {
+                obj.forEach { (key, value) ->
+                    when {
+                        key == "default" && shouldUpdateDefault -> Unit
+                        key == "outbounds" && hasBlockRef -> {
+                            val cleaned = (value as JsonArray).filterNot {
+                                (it as? JsonPrimitive)?.content.equals("BLOCK", ignoreCase = true)
+                            }
+                            put(key, JsonArray(cleaned))
                         }
+                        else -> put(key, value)
                     }
-                    put("default", JsonPrimitive(selectedNodeId))
                 }
-            } else {
-                element
+                if (shouldUpdateDefault) {
+                    put("default", JsonPrimitive(selectedNodeId!!))
+                }
             }
         }
-        return JsonArray(transformed)
+        return JsonArray(filtered)
     }
 
     companion object {
         const val DEFAULT_PROXY_TAG = "PROXY"
         const val DEFAULT_DIRECT_TAG = "DIRECT"
         const val DEFAULT_AUTO_TAG = "AUTO"
+        const val DNS_REMOTE_TAG = "dns_remote"
+        const val DNS_DIRECT_TAG = "dns_direct"
         const val TUN_INBOUND_TAG = "tun-in"
         const val TUN_IPV4_CIDR = "172.19.0.1/30"
         const val TUN_IPV6_CIDR = "fdfe:dcba:9876::1/126"

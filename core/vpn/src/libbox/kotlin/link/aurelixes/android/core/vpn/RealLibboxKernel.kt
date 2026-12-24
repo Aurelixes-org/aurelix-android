@@ -4,22 +4,32 @@ import android.net.IpPrefix
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
-import io.nekohasekai.libbox.BoxService
+import io.nekohasekai.libbox.BridgeOptions
+import io.nekohasekai.libbox.BridgeSession
 import io.nekohasekai.libbox.CommandClientHandler
 import io.nekohasekai.libbox.CommandClientOptions
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
-import io.nekohasekai.libbox.Connections
+import io.nekohasekai.libbox.ConnectionEvents
+import io.nekohasekai.libbox.ConnectionOwner
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.LocalDNSTransport
+import io.nekohasekai.libbox.LogIterator
+import io.nekohasekai.libbox.NeighborUpdateListener
 import io.nekohasekai.libbox.NetworkInterface
 import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.Notification
+import io.nekohasekai.libbox.OutboundGroupItemIterator
 import io.nekohasekai.libbox.OutboundGroupIterator
+import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.PlatformUser
 import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.ShellSession
 import io.nekohasekai.libbox.StatusMessage
 import io.nekohasekai.libbox.StringIterator
+import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import java.io.File
@@ -33,7 +43,7 @@ object LibboxKernelFactory {
 }
 
 /**
- * Real `sing-box` (`libbox.aar`) kernel driver compiled when `core/vpn/libs/libbox.aar` exists.
+ * Real `sing-box` (`libbox.aar`, v1.14.x) kernel driver compiled when `core/vpn/libs/libbox.aar` exists.
  */
 class RealLibboxKernel : LibboxKernel {
 
@@ -41,9 +51,6 @@ class RealLibboxKernel : LibboxKernel {
 
     @Volatile
     private var baseDirFile: File? = null
-
-    @Volatile
-    private var boxService: BoxService? = null
 
     @Volatile
     private var commandServer: CommandServer? = null
@@ -64,6 +71,7 @@ class RealLibboxKernel : LibboxKernel {
             workingPath = workingDir.absolutePath
             tempPath = tempDir.absolutePath
             fixAndroidStack = true
+            logMaxLines = 300
         }
         Libbox.setup(options)
     }
@@ -77,38 +85,40 @@ class RealLibboxKernel : LibboxKernel {
             runCatching { File(dir, "command.sock").delete() }
         }
 
-        val server = CommandServer(
-            object : CommandServerHandler {
-                override fun serviceReload() = Unit
-                override fun postServiceClose() = Unit
-                override fun getSystemProxyStatus() = null
-                override fun setSystemProxyEnabled(isEnabled: Boolean) = Unit
-            },
-            300,
-        )
-        server.start()
-        commandServer = server
-
         val platformInterface = LibboxPlatformInterfaceImpl(
             tunHost = tunHost,
             onTunEstablished = { pfd -> activeTunFd = pfd },
             onListenerChanged = { listener -> interfaceListener = listener },
         )
 
-        val service = Libbox.newService(configJson, platformInterface)
-        service.start()
-        server.setService(service)
-        boxService = service
+        val serverHandler = object : CommandServerHandler {
+            override fun serviceStop() = Unit
+            override fun serviceReload() = Unit
+            override fun getSystemProxyStatus(): SystemProxyStatus? = null
+            override fun setSystemProxyEnabled(isEnabled: Boolean) = Unit
+            override fun triggerNativeCrash() = Unit
+            override fun connectSSHAgent(): Int = -1
+            override fun writeDebugMessage(message: String?) {
+                val text = message?.trim().orEmpty()
+                if (text.isNotEmpty()) {
+                    Log.d("sing-box", text)
+                    tunHost.recordDiagnosticLog("BOX", text)
+                }
+            }
+        }
+
+        val server = Libbox.newCommandServer(serverHandler, platformInterface)
+        server.start()
+        commandServer = server
+
+        server.startOrReloadService(configJson, OverrideOptions())
     }.onFailure {
         stop()
     }
 
     @Synchronized
     override fun stop() {
-        runCatching { commandServer?.setService(null) }
-        runCatching { boxService?.close() }
-        boxService = null
-
+        runCatching { commandServer?.closeService() }
         runCatching { commandServer?.close() }
         commandServer = null
 
@@ -129,7 +139,7 @@ class RealLibboxKernel : LibboxKernel {
         val latch = CountDownLatch(1)
         val resultRef = AtomicReference<Map<String, Int>>(emptyMap())
         val options = CommandClientOptions().apply {
-            command = Libbox.CommandGroup
+            addCommand(Libbox.CommandGroup)
             statusInterval = 1_000_000_000L
         }
         val handler = object : CommandClientHandler {
@@ -138,12 +148,14 @@ class RealLibboxKernel : LibboxKernel {
                 latch.countDown()
             }
 
+            override fun setDefaultLogLevel(level: Int) = Unit
             override fun clearLogs() = Unit
-            override fun writeLogs(messageList: StringIterator?) = Unit
+            override fun writeLogs(messageList: LogIterator?) = Unit
             override fun writeStatus(message: StatusMessage?) = Unit
+            override fun writeOutbounds(message: OutboundGroupItemIterator?) = Unit
             override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) = Unit
             override fun updateClashMode(newMode: String?) = Unit
-            override fun writeConnections(message: Connections?) = Unit
+            override fun writeConnectionEvents(events: ConnectionEvents?) = Unit
 
             override fun writeGroups(message: OutboundGroupIterator?) {
                 if (message == null) return
@@ -198,6 +210,8 @@ private class LibboxPlatformInterfaceImpl(
     private val onListenerChanged: (InterfaceUpdateListener?) -> Unit,
 ) : PlatformInterface {
 
+    override fun localDNSTransport(): LocalDNSTransport? = null
+
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
     override fun autoDetectInterfaceControl(fd: Int) {
@@ -234,11 +248,20 @@ private class LibboxPlatformInterfaceImpl(
         }
 
         if (options.autoRoute) {
-            val dnsAddr = runCatching { options.dnsServerAddress.value }
-                .getOrNull()
-                ?.takeIf { it.isNotBlank() }
-                ?: "172.19.0.2"
-            builder.addDnsServer(dnsAddr)
+            var addedDns = false
+            val dnsIter = runCatching { options.dnsServerAddress }.getOrNull()
+            if (dnsIter != null) {
+                while (dnsIter.hasNext()) {
+                    val dnsAddr = dnsIter.next()
+                    if (dnsAddr.isNotBlank()) {
+                        builder.addDnsServer(dnsAddr)
+                        addedDns = true
+                    }
+                }
+            }
+            if (!addedDns) {
+                builder.addDnsServer("172.19.0.2")
+            }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val inet4Route = options.inet4RouteAddress
@@ -306,26 +329,13 @@ private class LibboxPlatformInterfaceImpl(
         return pfd.fd
     }
 
-    override fun writeLog(message: String) {
-        if (message.isNotBlank()) {
-            Log.d("sing-box", message)
-            tunHost.recordDiagnosticLog("BOX", message)
-        }
-    }
-
-    override fun useProcFS(): Boolean = false
-
     override fun findConnectionOwner(
         ipProtocol: Int,
-        sourceAddress: String,
+        sourceAddress: String?,
         sourcePort: Int,
-        destinationAddress: String,
+        destinationAddress: String?,
         destinationPort: Int,
-    ): Int = -1
-
-    override fun packageNameByUid(uid: Int): String = tunHost.findPackageByUid(uid)
-
-    override fun uidByPackageName(packageName: String): Int = tunHost.findUidByPackage(packageName)
+    ): ConnectionOwner? = null
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
         onListenerChanged(listener)
@@ -369,6 +379,8 @@ private class LibboxPlatformInterfaceImpl(
 
     override fun underNetworkExtension(): Boolean = false
 
+    override fun underAppStore(): Boolean = false
+
     override fun includeAllNetworks(): Boolean = false
 
     override fun readWIFIState(): WIFIState? = null
@@ -376,6 +388,39 @@ private class LibboxPlatformInterfaceImpl(
     override fun clearDNSCache() = Unit
 
     override fun sendNotification(notification: Notification) = Unit
+
+    override fun cancelNotification(identifier: String?, typeID: Int) = Unit
+
+    override fun startNeighborMonitor(listener: NeighborUpdateListener?) = Unit
+
+    override fun closeNeighborMonitor(listener: NeighborUpdateListener?) = Unit
+
+    override fun registerMyInterface(name: String?) = Unit
+
+    override fun usePlatformShell(): Boolean = false
+
+    override fun checkPlatformShell() = Unit
+
+    override fun openShellSession(
+        user: PlatformUser?,
+        command: String?,
+        environ: StringIterator?,
+        term: String?,
+        rows: Int,
+        cols: Int,
+    ): ShellSession? = null
+
+    override fun lookupUser(username: String?): PlatformUser? = null
+
+    override fun lookupSFTPServer(): String = ""
+
+    override fun readSystemSSHHostKey(): String = ""
+
+    override fun tailscaleHostname(): String = ""
+
+    override fun usePlatformBridge(): Boolean = false
+
+    override fun createBridge(options: BridgeOptions?): BridgeSession? = null
 }
 
 private class SimpleStringIterator(items: List<String>) : StringIterator {

@@ -17,9 +17,22 @@ class CoreVpnSkeletonTest {
 
     private val sampleConfig = """
         {
+          "dns": {
+            "servers": [
+              { "tag": "dns_remote", "address": "https://1.1.1.1/dns-query", "detour": "PROXY" },
+              { "tag": "dns_direct", "address": "https://223.5.5.5/dns-query", "detour": "DIRECT" }
+            ],
+            "rules": [
+              { "outbound": "any", "server": "dns_direct" },
+              { "rule_set": ["geosite-cn"], "server": "dns_direct" }
+            ],
+            "final": "dns_remote",
+            "strategy": "ipv4_only"
+          },
           "inbounds": [],
           "outbounds": [
             { "type": "direct", "tag": "DIRECT" },
+            { "type": "block", "tag": "BLOCK" },
             { "type": "selector", "tag": "PROXY", "outbounds": ["AUTO", "jp-1", "sg-1", "DIRECT"] }
           ],
           "route": {
@@ -27,6 +40,7 @@ class CoreVpnSkeletonTest {
             "rules": [
               { "action": "sniff" },
               { "protocol": "dns", "action": "hijack-dns" },
+              { "port": [25], "outbound": "BLOCK" },
               { "ip_is_private": true, "outbound": "DIRECT" },
               { "rule_set": ["geosite-cn", "geoip-cn"], "outbound": "DIRECT" }
             ],
@@ -90,14 +104,34 @@ class CoreVpnSkeletonTest {
 
         val dns = ruleRoot["dns"]!!.jsonObject
         assertEquals("dns_remote", dns["final"]!!.jsonPrimitive.content)
+        val dnsServers = dns["servers"]!!.jsonArray
+        assertEquals("https", dnsServers[0].jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals("1.1.1.1", dnsServers[0].jsonObject["server"]!!.jsonPrimitive.content)
+        assertEquals("PROXY", dnsServers[0].jsonObject["detour"]!!.jsonPrimitive.content)
+        assertEquals("https", dnsServers[1].jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals("223.5.5.5", dnsServers[1].jsonObject["server"]!!.jsonPrimitive.content)
+        assertEquals(null, dnsServers[1].jsonObject["detour"])
+        // Legacy `outbound: "any"` DNS rule must be stripped for sing-box 1.12+/1.14
+        val dnsRules = dns["rules"]!!.jsonArray
+        assertEquals(1, dnsRules.size)
+        assertEquals(null, dnsRules[0].jsonObject["outbound"])
 
         val cacheFile = ruleRoot["experimental"]!!.jsonObject["cache_file"]!!.jsonObject
         assertTrue(cacheFile["enabled"]!!.jsonPrimitive.boolean)
         assertEquals(options.cacheFilePath, cacheFile["path"]!!.jsonPrimitive.content)
 
-        assertEquals("PROXY", ruleRoot["route"]!!.jsonObject["final"]!!.jsonPrimitive.content)
-        assertEquals(4, ruleRoot["route"]!!.jsonObject["rules"]!!.jsonArray.size)
-        val selector = ruleRoot["outbounds"]!!.jsonArray[1].jsonObject
+        val route = ruleRoot["route"]!!.jsonObject
+        assertEquals("PROXY", route["final"]!!.jsonPrimitive.content)
+        assertEquals("dns_direct", route["default_domain_resolver"]!!.jsonPrimitive.content)
+        assertEquals(5, route["rules"]!!.jsonArray.size)
+        // Legacy `outbound: "BLOCK"` rule must be rewritten to `action: "reject"`
+        val port25Rule = route["rules"]!!.jsonArray[2].jsonObject
+        assertEquals("reject", port25Rule["action"]!!.jsonPrimitive.content)
+        assertEquals(null, port25Rule["outbound"])
+        // Legacy `type: "block"` outbound must be removed
+        val outbounds = ruleRoot["outbounds"]!!.jsonArray
+        assertEquals(2, outbounds.size)
+        val selector = outbounds[1].jsonObject
         assertEquals("sg-1", selector["default"]!!.jsonPrimitive.content)
 
         // GLOBAL mode keeps sniff + dns hijack + private IP + control-plane direct rules, final = PROXY

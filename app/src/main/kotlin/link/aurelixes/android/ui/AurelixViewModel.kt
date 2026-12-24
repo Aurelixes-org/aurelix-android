@@ -66,7 +66,7 @@ class AurelixViewModel(
 
     private val activeNotice = MutableStateFlow<AppNotice?>(null)
     private val isRefreshingProfile = MutableStateFlow(false)
-    private val selectedAutoMode = MutableStateFlow(true)
+    private val selectedAutoMode = MutableStateFlow(tokenStore.readSelectedNodeId().isNullOrBlank())
     private val devices = MutableStateFlow<List<ClientDeviceInfo>>(emptyList())
     private val isLoadingDevices = MutableStateFlow(false)
     private val bypassPackages = MutableStateFlow(tokenStore.readBypassPackages())
@@ -143,6 +143,9 @@ class AurelixViewModel(
 
     init {
         viewModelScope.launch {
+            loadStoredRoutingMode()?.let { storedMode ->
+                vpnController.setRoutingMode(storedMode)
+            }
             val restored = authSessionManager.restoreSession()
             if (restored is ServiceResult.Success && restored.value != null) {
                 syncSelectedMembershipProfile(force = false, quiet = true)
@@ -233,6 +236,7 @@ class AurelixViewModel(
     }
 
     fun setRoutingMode(mode: RoutingMode) {
+        tokenStore.saveRoutingModeName(mode.name)
         viewModelScope.launch {
             vpnController.setRoutingMode(mode)
         }
@@ -240,6 +244,7 @@ class AurelixViewModel(
 
     fun selectAutoNode() {
         selectedAutoMode.value = true
+        tokenStore.saveSelectedNodeId(null)
         viewModelScope.launch {
             vpnController.selectNode(SingBoxConfigBuilder.DEFAULT_AUTO_TAG)
         }
@@ -247,6 +252,7 @@ class AurelixViewModel(
 
     fun selectNode(groupId: String, nodeId: String) {
         selectedAutoMode.value = false
+        tokenStore.saveSelectedNodeId(nodeId)
         viewModelScope.launch {
             profileManager.selectNode(groupId = groupId, nodeId = nodeId)
             vpnController.selectNode(nodeId)
@@ -401,6 +407,8 @@ class AurelixViewModel(
         viewModelScope.launch {
             vpnController.disconnect()
             profileManager.clear()
+            tokenStore.saveSelectedNodeId(null)
+            selectedAutoMode.value = true
             devices.value = emptyList()
             authSessionManager.signOut()
             activeNotice.value = AppNotice.SignedOut
@@ -414,6 +422,7 @@ class AurelixViewModel(
             return
         }
         profileManager.loadCached(membership.membershipId, profileName = membership.planName)
+        applyPersistedNodeSelection()
         isRefreshingProfile.value = true
         try {
             val bindResult = authSessionManager.bindCurrentDevice(membership.membershipId)
@@ -428,6 +437,7 @@ class AurelixViewModel(
                 )
             ) {
                 is ServiceResult.Success -> {
+                    applyPersistedNodeSelection()
                     if (!quiet) {
                         activeNotice.value = when (val outcome = result.value) {
                             is ProfileRefreshOutcome.Updated ->
@@ -444,6 +454,27 @@ class AurelixViewModel(
         } finally {
             isRefreshingProfile.value = false
         }
+    }
+
+    private fun applyPersistedNodeSelection() {
+        val persistedNodeId = tokenStore.readSelectedNodeId()
+        if (persistedNodeId.isNullOrBlank()) {
+            selectedAutoMode.value = true
+            return
+        }
+        val group = profileManager.profile.value?.primaryGroup ?: return
+        if (group.nodes.any { it.id == persistedNodeId }) {
+            profileManager.selectNode(groupId = group.id, nodeId = persistedNodeId)
+            selectedAutoMode.value = false
+        } else if (group.nodes.isNotEmpty()) {
+            tokenStore.saveSelectedNodeId(null)
+            selectedAutoMode.value = true
+        }
+    }
+
+    private fun loadStoredRoutingMode(): RoutingMode? {
+        val stored = tokenStore.readRoutingModeName() ?: return null
+        return RoutingMode.entries.firstOrNull { it.name == stored }
     }
 
     private fun loadStoredLanguage(): AppLanguage {

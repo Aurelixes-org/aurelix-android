@@ -10,6 +10,7 @@ import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.android.AndroidKeysetManager
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import link.aurelixes.android.core.shared.AccountSummary
 
 /**
  * Abstraction for storing sensitive credentials, persisted device identifiers,
@@ -23,11 +24,23 @@ interface EncryptedTokenStore {
     fun saveTokens(tokens: AuthTokens)
     fun clearTokens()
 
+    fun readCachedAccountSummary(): AccountSummary? = null
+    fun saveCachedAccountSummary(summary: AccountSummary?) = Unit
+
+    fun readPendingOAuthSession(): OAuthPkceSession? = null
+    fun savePendingOAuthSession(session: OAuthPkceSession?) = Unit
+
     fun readPersistedDeviceId(): String?
     fun savePersistedDeviceId(deviceId: String)
 
     fun readSelectedMembershipId(): String?
     fun saveSelectedMembershipId(membershipId: String?)
+
+    fun readSelectedNodeId(): String? = null
+    fun saveSelectedNodeId(nodeId: String?) = Unit
+
+    fun readRoutingModeName(): String? = null
+    fun saveRoutingModeName(modeName: String?) = Unit
 
     fun readPreferredLanguageTag(): String?
     fun savePreferredLanguageTag(tag: String?)
@@ -47,8 +60,19 @@ private data class StoredTokensPayload(
     val expiresAtIso: String = "",
 )
 
+@Serializable
+private data class StoredOAuthSessionPayload(
+    val state: String,
+    val codeVerifier: String,
+    val codeChallenge: String,
+    val redirectUri: String,
+)
+
 /**
  * Android Keystore + Tink AES-256-GCM backed [EncryptedTokenStore].
+ *
+ * Uses synchronous `.commit()` for auth credentials, pending OAuth PKCE sessions, and device IDs
+ * so swiping the app away immediately after login never drops unflushed writes.
  */
 class TinkEncryptedTokenStore(
     context: Context,
@@ -93,17 +117,66 @@ class TinkEncryptedTokenStore(
                 expiresAtIso = tokens.expiresAtIso,
             ),
         )
-        writeEncrypted(KEY_TOKENS, serialized)
+        writeEncrypted(KEY_TOKENS, serialized, sync = true)
     }
 
     override fun clearTokens() {
-        prefs.edit().remove(KEY_TOKENS).apply()
+        prefs.edit()
+            .remove(KEY_TOKENS)
+            .remove(KEY_CACHED_ACCOUNT)
+            .commit()
+    }
+
+    override fun readCachedAccountSummary(): AccountSummary? {
+        val raw = readEncrypted(KEY_CACHED_ACCOUNT) ?: return null
+        return runCatching {
+            json.decodeFromString(AccountSummary.serializer(), raw)
+        }.getOrNull()
+    }
+
+    override fun saveCachedAccountSummary(summary: AccountSummary?) {
+        if (summary == null) {
+            prefs.edit().remove(KEY_CACHED_ACCOUNT).commit()
+        } else {
+            val serialized = json.encodeToString(AccountSummary.serializer(), summary)
+            writeEncrypted(KEY_CACHED_ACCOUNT, serialized, sync = true)
+        }
+    }
+
+    override fun readPendingOAuthSession(): OAuthPkceSession? {
+        val raw = readEncrypted(KEY_PENDING_OAUTH) ?: return null
+        val payload = runCatching {
+            json.decodeFromString(StoredOAuthSessionPayload.serializer(), raw)
+        }.getOrNull() ?: return null
+        return OAuthPkceSession(
+            state = payload.state,
+            codeVerifier = payload.codeVerifier,
+            codeChallenge = payload.codeChallenge,
+            redirectUri = payload.redirectUri,
+        )
+    }
+
+    override fun savePendingOAuthSession(session: OAuthPkceSession?) {
+        if (session == null) {
+            prefs.edit().remove(KEY_PENDING_OAUTH).commit()
+        } else {
+            val serialized = json.encodeToString(
+                StoredOAuthSessionPayload.serializer(),
+                StoredOAuthSessionPayload(
+                    state = session.state,
+                    codeVerifier = session.codeVerifier,
+                    codeChallenge = session.codeChallenge,
+                    redirectUri = session.redirectUri,
+                ),
+            )
+            writeEncrypted(KEY_PENDING_OAUTH, serialized, sync = true)
+        }
     }
 
     override fun readPersistedDeviceId(): String? = readEncrypted(KEY_DEVICE_ID)
 
     override fun savePersistedDeviceId(deviceId: String) {
-        writeEncrypted(KEY_DEVICE_ID, deviceId)
+        writeEncrypted(KEY_DEVICE_ID, deviceId, sync = true)
     }
 
     override fun readSelectedMembershipId(): String? = readEncrypted(KEY_MEMBERSHIP_ID)
@@ -112,8 +185,24 @@ class TinkEncryptedTokenStore(
         if (membershipId.isNullOrBlank()) {
             prefs.edit().remove(KEY_MEMBERSHIP_ID).apply()
         } else {
-            writeEncrypted(KEY_MEMBERSHIP_ID, membershipId)
+            writeEncrypted(KEY_MEMBERSHIP_ID, membershipId, sync = false)
         }
+    }
+
+    override fun readSelectedNodeId(): String? = prefs.getString(KEY_SELECTED_NODE_ID, null)
+
+    override fun saveSelectedNodeId(nodeId: String?) {
+        prefs.edit().apply {
+            if (nodeId.isNullOrBlank()) remove(KEY_SELECTED_NODE_ID) else putString(KEY_SELECTED_NODE_ID, nodeId)
+        }.commit()
+    }
+
+    override fun readRoutingModeName(): String? = prefs.getString(KEY_ROUTING_MODE, null)
+
+    override fun saveRoutingModeName(modeName: String?) {
+        prefs.edit().apply {
+            if (modeName.isNullOrBlank()) remove(KEY_ROUTING_MODE) else putString(KEY_ROUTING_MODE, modeName)
+        }.commit()
     }
 
     override fun readPreferredLanguageTag(): String? = prefs.getString(KEY_LANGUAGE_TAG, null)
@@ -139,13 +228,14 @@ class TinkEncryptedTokenStore(
         prefs.edit().putStringSet(KEY_BYPASS_PACKAGES, packages.toSet()).apply()
     }
 
-    private fun writeEncrypted(key: String, plaintext: String) {
+    private fun writeEncrypted(key: String, plaintext: String, sync: Boolean = false) {
         val ciphertext = aead.encrypt(
             plaintext.toByteArray(Charsets.UTF_8),
             key.toByteArray(Charsets.UTF_8),
         )
         val encoded = Base64.encodeToString(ciphertext, Base64.NO_WRAP)
-        prefs.edit().putString(key, encoded).apply()
+        val editor = prefs.edit().putString(key, encoded)
+        if (sync) editor.commit() else editor.apply()
     }
 
     private fun readEncrypted(key: String): String? {
@@ -164,8 +254,12 @@ class TinkEncryptedTokenStore(
         const val MASTER_KEY_URI = "android-keystore://aurelix_android_master_key"
 
         const val KEY_TOKENS = "auth_tokens"
+        const val KEY_CACHED_ACCOUNT = "cached_account_summary"
+        const val KEY_PENDING_OAUTH = "pending_oauth_session"
         const val KEY_DEVICE_ID = "persisted_device_uuid"
         const val KEY_MEMBERSHIP_ID = "selected_membership_id"
+        const val KEY_SELECTED_NODE_ID = "selected_node_id"
+        const val KEY_ROUTING_MODE = "routing_mode"
         const val KEY_LANGUAGE_TAG = "preferred_language_tag"
         const val KEY_THEME_MODE = "preferred_theme_mode"
         const val KEY_BYPASS_PACKAGES = "bypass_packages"
@@ -180,10 +274,22 @@ class InMemoryTokenStore : EncryptedTokenStore {
     private var tokens: AuthTokens? = null
 
     @Volatile
+    private var cachedAccountSummary: AccountSummary? = null
+
+    @Volatile
+    private var pendingOAuthSession: OAuthPkceSession? = null
+
+    @Volatile
     private var deviceId: String? = null
 
     @Volatile
     private var selectedMembershipId: String? = null
+
+    @Volatile
+    private var selectedNodeId: String? = null
+
+    @Volatile
+    private var routingModeName: String? = null
 
     @Volatile
     private var preferredLanguageTag: String? = null
@@ -202,6 +308,19 @@ class InMemoryTokenStore : EncryptedTokenStore {
 
     override fun clearTokens() {
         tokens = null
+        cachedAccountSummary = null
+    }
+
+    override fun readCachedAccountSummary(): AccountSummary? = cachedAccountSummary
+
+    override fun saveCachedAccountSummary(summary: AccountSummary?) {
+        cachedAccountSummary = summary
+    }
+
+    override fun readPendingOAuthSession(): OAuthPkceSession? = pendingOAuthSession
+
+    override fun savePendingOAuthSession(session: OAuthPkceSession?) {
+        pendingOAuthSession = session
     }
 
     override fun readPersistedDeviceId(): String? = deviceId
@@ -214,6 +333,18 @@ class InMemoryTokenStore : EncryptedTokenStore {
 
     override fun saveSelectedMembershipId(membershipId: String?) {
         selectedMembershipId = membershipId
+    }
+
+    override fun readSelectedNodeId(): String? = selectedNodeId
+
+    override fun saveSelectedNodeId(nodeId: String?) {
+        selectedNodeId = nodeId
+    }
+
+    override fun readRoutingModeName(): String? = routingModeName
+
+    override fun saveRoutingModeName(modeName: String?) {
+        routingModeName = modeName
     }
 
     override fun readPreferredLanguageTag(): String? = preferredLanguageTag

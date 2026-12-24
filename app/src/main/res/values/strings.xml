@@ -23,10 +23,12 @@
     <string name="plan_section_title">Subscription</string>
     <string name="plan_no_active">No active plan</string>
     <string name="plan_expires_label">Expires %1$s</string>
+    <string name="plan_expires_short">Expires %1$s</string>
     <string name="plan_traffic_usage">%1$s / %2$s</string>
     <string name="plan_traffic_unlimited">Unlimited traffic</string>
     <string name="plan_traffic_pack_balance">Extra traffic pack: %1$s</string>
     <string name="plan_devices_usage">Devices: %1$d / %2$d</string>
+    <string name="plan_devices_short">Devices %1$d / %2$d</string>
     <string name="plan_refresh_cta">Refresh Config</string>
     <string name="plan_refreshing">Syncing…</string>
     <string name="plan_renew_cta">Renew / Upgrade Plan</string>
@@ -50,6 +52,7 @@
     <!-- Nodes -->
     <string name="nodes_section_title">Active Node</string>
     <string name="nodes_screen_title">Select Node</string>
+    <string name="nodes_group_header">%1$s · %2$d nodes</string>
     <string name="nodes_auto_title">Auto Select</string>
     <string name="nodes_auto_subtitle">Automatically pick the lowest-latency node</string>
     <string name="nodes_test_latency">Test Latency</string>
@@ -75,12 +78,16 @@
     <string name="settings_about_section">About</string>
     <string name="settings_version_label">Version</string>
     <string name="settings_devices_entry">Bound Devices</string>
+    <string name="settings_devices_summary">%1$d / %2$d</string>
     <string name="settings_bypass_entry">Per-App Bypass</string>
     <string name="settings_bypass_count">%1$d apps bypassed</string>
+    <string name="settings_bypass_summary">%1$d selected</string>
+    <string name="settings_view_action">View</string>
     <string name="settings_update_check_cta">Check for Updates</string>
     <string name="settings_update_checking">Checking…</string>
     <string name="settings_sign_out">Sign Out</string>
     <string name="action_back">Back</string>
+    <string name="dialog_cancel">Cancel</string>
 
     <!-- Device management -->
     <string name="devices_title">Bound Devices</string>
@@ -97,6 +104,8 @@
     <!-- Diagnostic logs (debug-only, toggleable via ENABLE_DIAGNOSTIC_LOGS) -->
     <string name="diagnostics_title">Diagnostic Logs</string>
     <string name="diagnostics_debug_badge">Debug</string>
+    <string name="diagnostics_stack_badge">TUN gvisor</string>
+    <string name="diagnostics_lines_count">%1$d entries</string>
     <string name="diagnostics_empty">No logs recorded yet. Tap Connect to capture kernel logs.</string>
     <string name="diagnostics_copy">Copy</string>
     <string name="diagnostics_copy_all">Copy All Logs</string>

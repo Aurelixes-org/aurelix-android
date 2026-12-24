@@ -76,6 +76,7 @@ class AuthSessionManager(
     ): String {
         val session = OAuthPkceHelper.createSession()
         pendingOAuthSession = session
+        tokenStore.savePendingOAuthSession(session)
         return OAuthPkceHelper.buildAuthorizeUrl(
             portalBaseUrl = portalBaseUrl,
             session = session,
@@ -87,8 +88,9 @@ class AuthSessionManager(
         code: String?,
         state: String?,
     ): ServiceResult<AccountSummary> {
-        val expected = pendingOAuthSession
+        val expected = pendingOAuthSession ?: tokenStore.readPendingOAuthSession()
         pendingOAuthSession = null
+        tokenStore.savePendingOAuthSession(null)
         val validated = when (val result = OAuthPkceHelper.validateCallback(expected, code, state)) {
             is ServiceResult.Success -> result.value
             is ServiceResult.Failure -> return result
@@ -238,6 +240,7 @@ class AuthSessionManager(
     private suspend fun loadAccountIntoState(tokens: AuthTokens): ServiceResult<AccountSummary> {
         return when (val accountResult = withAuthenticatedToken { token -> api.fetchAccount(token) }) {
             is ServiceResult.Success -> {
+                tokenStore.saveCachedAccountSummary(accountResult.value)
                 val selectedId = resolveSelectedMembershipId(accountResult.value)
                 val latestAccessToken = tokenStore.readTokens()?.accessToken ?: tokens.accessToken
                 _state.value = AuthSessionState.SignedIn(
@@ -248,14 +251,32 @@ class AuthSessionManager(
                 accountResult
             }
             is ServiceResult.Failure -> {
-                if (accountResult.error == AurelixServiceError.AuthRequired ||
+                val isAuthInvalid = accountResult.error == AurelixServiceError.AuthRequired ||
                     accountResult.error == AurelixServiceError.InvalidRefreshToken ||
-                    accountResult.error == AurelixServiceError.TokenReuseDetected
-                ) {
+                    accountResult.error == AurelixServiceError.TokenReuseDetected ||
+                    accountResult.error == AurelixServiceError.AccountDisabled
+                if (isAuthInvalid) {
                     tokenStore.clearTokens()
+                    _state.value = AuthSessionState.SignedOut
+                    return accountResult
                 }
-                _state.value = AuthSessionState.SignedOut
-                accountResult
+
+                // Transient failure (network unavailable / 5xx / rate-limit): keep the user signed in
+                // using the cached account summary if available so closing/reopening offline never forces re-login.
+                val cachedSummary = tokenStore.readCachedAccountSummary()
+                if (cachedSummary != null) {
+                    val selectedId = resolveSelectedMembershipId(cachedSummary)
+                    val latestAccessToken = tokenStore.readTokens()?.accessToken ?: tokens.accessToken
+                    _state.value = AuthSessionState.SignedIn(
+                        accountSummary = cachedSummary,
+                        selectedMembershipId = selectedId,
+                        accessToken = latestAccessToken,
+                    )
+                    ServiceResult.Success(cachedSummary)
+                } else {
+                    _state.value = AuthSessionState.SignedOut
+                    accountResult
+                }
             }
         }
     }

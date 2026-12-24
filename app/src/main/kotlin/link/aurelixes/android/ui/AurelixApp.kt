@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -46,7 +47,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -62,6 +63,8 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -84,6 +87,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
@@ -91,9 +95,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -512,22 +521,18 @@ private fun AuthGateScreen(
             )
             Spacer(modifier = Modifier.height(24.dp))
 
-            VantagePanel {
-                OutlinedTextField(
+            VantagePanel(padding = 16.dp) {
+                VantageTextField(
                     value = email,
                     onValueChange = { email = it },
-                    label = { Text(stringResource(R.string.auth_email_label)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    label = stringResource(R.string.auth_email_label),
                 )
                 Spacer(modifier = Modifier.height(12.dp))
-                OutlinedTextField(
+                VantageTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text(stringResource(R.string.auth_password_label)) },
-                    singleLine = true,
+                    label = stringResource(R.string.auth_password_label),
                     visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
                 )
 
                 if (notice != null) {
@@ -535,7 +540,7 @@ private fun AuthGateScreen(
                     NoticeBanner(notice = notice)
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(16.dp))
                 Button(
                     onClick = { onSignIn(email, password) },
                     enabled = !isAuthenticating,
@@ -554,6 +559,7 @@ private fun AuthGateScreen(
                         } else {
                             stringResource(R.string.auth_sign_in_cta)
                         },
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
 
@@ -649,14 +655,20 @@ private fun DashboardScreen(
                         ),
                         label = "topBarRefreshAngle",
                     )
-                    IconButton(onClick = onRefreshProfile, enabled = !state.isRefreshingProfile) {
+                    CircularIconAction(
+                        onClick = onRefreshProfile,
+                        enabled = !state.isRefreshingProfile,
+                        modifier = Modifier.padding(end = 12.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = stringResource(R.string.nodes_refresh),
                             tint = if (state.isRefreshingProfile) colors.accentText else colors.inkSecondary,
-                            modifier = Modifier.graphicsLayer {
-                                rotationZ = if (state.isRefreshingProfile) refreshAngle else 0f
-                            },
+                            modifier = Modifier
+                                .size(18.dp)
+                                .graphicsLayer {
+                                    rotationZ = if (state.isRefreshingProfile) refreshAngle else 0f
+                                },
                         )
                     }
                 },
@@ -668,8 +680,8 @@ private fun DashboardScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(innerPadding)
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (state.availableUpdate != null) {
                 UpdateAvailableBanner(
@@ -691,118 +703,116 @@ private fun DashboardScreen(
                 )
             }
 
-            // Hero VPN toggle switch with bottom-to-top bubble rise & power switch animation
+            // Hero VPN toggle switch with bottom-to-top bubble rise & status pill
             HeroConnectionPanel(
                 vpnState = state.vpnState,
                 onToggleConnect = onToggleConnect,
             )
 
-            // Routing mode selector (Rule / Global / Direct)
-            VantagePanel {
-                Text(
-                    text = stringResource(R.string.routing_mode_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.inkSecondary,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    RoutingMode.entries.forEach { mode ->
-                        val selected = state.routingMode == mode
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = AurelixMetrics.minTouchTarget)
-                                .clip(RoundedCornerShape(AurelixMetrics.cardRadius))
-                                .background(if (selected) colors.accent else colors.surfaceControl)
-                                .border(
-                                    width = AurelixMetrics.hairline,
-                                    color = if (selected) colors.accent else colors.rule,
-                                    shape = RoundedCornerShape(AurelixMetrics.cardRadius),
-                                )
-                                .clickable { onSelectRoutingMode(mode) },
-                        ) {
-                            Text(
-                                text = mode.localizedLabel(),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) colors.accentInk else colors.ink,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Active node selector entry
-            VantagePanel(
-                modifier = Modifier.clickable(onClick = onOpenNodes),
+            // Integrated Segmented Routing Mode control (Rule / Global / Direct)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceControl)
+                    .border(
+                        width = AurelixMetrics.hairline,
+                        color = colors.rule,
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = AurelixMetrics.minTouchTarget),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                RoutingMode.entries.forEach { mode ->
+                    val selected = state.routingMode == mode
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (selected) colors.accent else Color.Transparent)
+                            .clickable { onSelectRoutingMode(mode) },
                     ) {
                         Text(
-                            text = stringResource(R.string.nodes_section_title),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.inkMuted,
-                        )
-                        Text(
-                            text = if (state.selectedAutoMode) {
-                                stringResource(R.string.nodes_auto_title)
-                            } else {
-                                selectedNode?.displayName ?: stringResource(R.string.nodes_empty)
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (!state.selectedAutoMode && selectedNode != null) {
-                            val measured = state.nodeLatencies[selectedNode.id] ?: selectedNode.latencyMs
-                            Text(
-                                text = measured?.let {
-                                    if (it < 0) stringResource(R.string.nodes_latency_timeout)
-                                    else stringResource(R.string.nodes_latency_ms, it)
-                                } ?: selectedNode.protocol.uppercase(),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.accentText,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Default.ChevronRight,
-                            contentDescription = stringResource(R.string.nodes_screen_title),
-                            tint = colors.inkMuted,
+                            text = mode.localizedLabel(),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) colors.accentInk else colors.inkSecondary,
                         )
                     }
                 }
             }
 
-            // Plan & Traffic summary card
+            // Compact active node selector card with latency + protocol chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(AurelixMetrics.panelRadius))
+                    .background(colors.surface)
+                    .border(
+                        width = AurelixMetrics.hairline,
+                        color = colors.rule,
+                        shape = RoundedCornerShape(AurelixMetrics.panelRadius),
+                    )
+                    .clickable(onClick = onOpenNodes)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.nodes_section_title),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.inkMuted,
+                    )
+                    Text(
+                        text = if (state.selectedAutoMode) {
+                            stringResource(R.string.nodes_auto_title)
+                        } else {
+                            selectedNode?.displayName ?: stringResource(R.string.nodes_empty)
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (!state.selectedAutoMode && selectedNode != null) {
+                        val measured = state.nodeLatencies[selectedNode.id] ?: selectedNode.latencyMs
+                        if (measured != null) {
+                            LatencyChip(latencyMs = measured)
+                        }
+                        VantageChip(
+                            text = selectedNode.protocol.uppercase(),
+                            textColor = colors.inkSecondary,
+                            containerColor = colors.surfaceControl,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = stringResource(R.string.nodes_screen_title),
+                        tint = colors.inkMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            // Compact 3-row Plan & Traffic summary card
             PlanOverviewPanel(
                 memberships = memberships,
                 selectedMembership = selectedMembership,
                 subscriptionUserInfo = state.profile?.userInfo,
                 extraTrafficPackBytes = signedIn?.accountSummary?.trafficBalance?.balanceBytes ?: 0L,
                 preferEnglish = preferEnglish,
-                isRefreshing = state.isRefreshingProfile,
                 onSelectMembership = onSelectMembership,
-                onRefreshConfig = onRefreshProfile,
                 onOpenPricing = onOpenPricing,
             )
         }
@@ -1014,17 +1024,22 @@ private fun HeroConnectionPanel(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(colors.surfaceElevated)
+                    .border(AurelixMetrics.hairline, colors.rule, CircleShape)
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
+                        .size(7.dp)
                         .clip(CircleShape)
                         .background(ringColor),
                 )
                 Text(
                     text = vpnState.localizedStatus(),
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.labelMedium,
                     color = colors.ink,
                 )
             }
@@ -1032,7 +1047,10 @@ private fun HeroConnectionPanel(
             if (connectedState != null) {
                 Text(
                     text = formatDuration(elapsedSec),
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontFeatureSettings = "tnum",
+                        letterSpacing = 1.sp,
+                    ),
                     color = colors.accentText,
                 )
             }
@@ -1047,55 +1065,12 @@ private fun PlanOverviewPanel(
     subscriptionUserInfo: SubscriptionUserInfo?,
     extraTrafficPackBytes: Long,
     preferEnglish: Boolean,
-    isRefreshing: Boolean,
     onSelectMembership: (String) -> Unit,
-    onRefreshConfig: () -> Unit,
     onOpenPricing: () -> Unit,
 ) {
     val colors = AurelixTheme.colors
-    VantagePanel {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.plan_section_title),
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.inkMuted,
-            )
-            OutlinedButton(
-                onClick = onRefreshConfig,
-                enabled = !isRefreshing && selectedMembership != null,
-                shape = CircleShape,
-                border = BorderStroke(
-                    AurelixMetrics.hairline,
-                    if (isRefreshing) colors.accent else colors.buttonBorder,
-                ),
-                modifier = Modifier.heightIn(min = 36.dp),
-            ) {
-                if (isRefreshing) {
-                    CircularProgressIndicator(
-                        strokeWidth = 2.dp,
-                        color = colors.accentText,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(modifier = Modifier.size(6.dp))
-                }
-                Text(
-                    text = if (isRefreshing) {
-                        stringResource(R.string.plan_refreshing)
-                    } else {
-                        stringResource(R.string.plan_refresh_cta)
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isRefreshing) colors.accentText else colors.ink,
-                )
-            }
-        }
-
+    VantagePanel(padding = 14.dp) {
         if (memberships.size > 1) {
-            Spacer(modifier = Modifier.height(10.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1107,7 +1082,7 @@ private fun PlanOverviewPanel(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .heightIn(min = 36.dp)
+                            .heightIn(min = 32.dp)
                             .clip(CircleShape)
                             .background(if (isSelected) colors.accent else colors.surfaceControl)
                             .border(
@@ -1116,7 +1091,7 @@ private fun PlanOverviewPanel(
                                 shape = CircleShape,
                             )
                             .clickable { onSelectMembership(membership.membershipId) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
                     ) {
                         Text(
                             text = membership.localizedPlanName(preferEnglish),
@@ -1126,82 +1101,118 @@ private fun PlanOverviewPanel(
                     }
                 }
             }
+            Spacer(modifier = Modifier.height(10.dp))
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
-
         if (selectedMembership == null) {
-            Text(
-                text = stringResource(R.string.plan_no_active),
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.inkSecondary,
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = onOpenPricing,
-                shape = CircleShape,
-                border = BorderStroke(AurelixMetrics.hairline, colors.accent),
-                modifier = Modifier.heightIn(min = 40.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = stringResource(R.string.plan_renew_cta),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.accentText,
-                )
-            }
-        } else {
-            Text(
-                text = selectedMembership.localizedPlanName(preferEnglish),
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.ink,
-            )
-
-            val expireEpochMs = subscriptionUserInfo?.expireEpochSeconds?.times(1000L)
-                ?: selectedMembership.expiresAtEpochMs
-            if (expireEpochMs != null) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = stringResource(R.string.plan_expires_label, formatDate(expireEpochMs)),
-                    style = MaterialTheme.typography.labelMedium,
+                    text = stringResource(R.string.plan_no_active),
+                    style = MaterialTheme.typography.titleMedium,
                     color = colors.inkSecondary,
                 )
+                OutlinedButton(
+                    onClick = onOpenPricing,
+                    shape = CircleShape,
+                    border = BorderStroke(AurelixMetrics.hairline, colors.accent),
+                    modifier = Modifier.heightIn(min = 36.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.plan_renew_cta),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.accentText,
+                    )
+                }
             }
-
+        } else {
             val totalBytes = subscriptionUserInfo?.totalBytes?.takeIf { it > 0L }
                 ?: selectedMembership.monthlyTrafficBytes
                 ?: 0L
             val usedBytes = subscriptionUserInfo?.usedBytes
                 ?: selectedMembership.usedTrafficBytes
                 ?: 0L
+            val expireEpochMs = subscriptionUserInfo?.expireEpochSeconds?.times(1000L)
+                ?: selectedMembership.expiresAtEpochMs
 
-            Spacer(modifier = Modifier.height(12.dp))
+            // Row 1: Plan name + traffic summary
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = selectedMembership.localizedPlanName(preferEnglish),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.size(8.dp))
+                Text(
+                    text = if (totalBytes > 0L) {
+                        stringResource(
+                            R.string.plan_traffic_usage,
+                            ByteFormatter.formatDecimalBytes(usedBytes),
+                            ByteFormatter.formatDecimalBytes(totalBytes),
+                        )
+                    } else {
+                        stringResource(R.string.plan_traffic_unlimited)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.inkMuted,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+
+            // Row 2: Progress bar
             if (totalBytes > 0L) {
                 val progress = (usedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+                Spacer(modifier = Modifier.height(8.dp))
                 LinearProgressIndicator(
                     progress = { progress },
                     color = colors.accent,
                     trackColor = colors.surfaceControl,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(6.dp)
+                        .height(5.dp)
                         .clip(CircleShape),
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = stringResource(
-                        R.string.plan_traffic_usage,
-                        ByteFormatter.formatDecimalBytes(usedBytes),
-                        ByteFormatter.formatDecimalBytes(totalBytes),
-                    ),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.inkSecondary,
-                )
-            } else {
-                Text(
-                    text = stringResource(R.string.plan_traffic_unlimited),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.inkSecondary,
-                )
+            }
+
+            // Row 3: Expiry (left) + Device usage (right)
+            val deviceLimit = selectedMembership.deviceLimit
+            if (expireEpochMs != null || deviceLimit != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = expireEpochMs?.let {
+                            stringResource(R.string.plan_expires_short, formatDate(it))
+                        }.orEmpty(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.inkMuted,
+                    )
+                    if (deviceLimit != null) {
+                        Text(
+                            text = stringResource(
+                                R.string.plan_devices_short,
+                                selectedMembership.boundDeviceCount,
+                                deviceLimit,
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.inkMuted,
+                        )
+                    }
+                }
             }
 
             if (extraTrafficPackBytes > 0L) {
@@ -1216,20 +1227,6 @@ private fun PlanOverviewPanel(
                 )
             }
 
-            val deviceLimit = selectedMembership.deviceLimit
-            if (deviceLimit != null) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = stringResource(
-                        R.string.plan_devices_usage,
-                        selectedMembership.boundDeviceCount,
-                        deviceLimit,
-                    ),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.inkMuted,
-                )
-            }
-
             val expiringSoon = expireEpochMs != null &&
                 (expireEpochMs - System.currentTimeMillis()) <= 7L * 24 * 60 * 60 * 1000
             if (expiringSoon || selectedMembership.status == "expired" || selectedMembership.status == "quota-exhausted") {
@@ -1238,7 +1235,7 @@ private fun PlanOverviewPanel(
                     onClick = onOpenPricing,
                     shape = CircleShape,
                     border = BorderStroke(AurelixMetrics.hairline, colors.accent),
-                    modifier = Modifier.heightIn(min = 40.dp),
+                    modifier = Modifier.heightIn(min = 38.dp),
                 ) {
                     Text(
                         text = stringResource(R.string.plan_renew_cta),
@@ -1297,11 +1294,15 @@ private fun NodesScreen(
                             color = if (state.vpnState.isActive) colors.accentText else colors.inkMuted,
                         )
                     }
-                    IconButton(onClick = onRefresh) {
+                    CircularIconAction(
+                        onClick = onRefresh,
+                        modifier = Modifier.padding(end = 12.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = stringResource(R.string.nodes_refresh),
                             tint = colors.inkSecondary,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 },
@@ -1326,13 +1327,21 @@ private fun NodesScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item(key = "AUTO") {
                     AutoSelectRow(
                         selected = state.selectedAutoMode,
                         onClick = onSelectAuto,
+                    )
+                }
+                item(key = "GROUP_HEADER") {
+                    Text(
+                        text = stringResource(R.string.nodes_group_header, group.name, group.nodes.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.inkMuted,
+                        modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 2.dp),
                     )
                 }
                 items(items = group.nodes, key = { it.id }) { node ->
@@ -1359,29 +1368,41 @@ private fun AutoSelectRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = AurelixMetrics.minTouchTarget)
-            .clip(RoundedCornerShape(AurelixMetrics.cardRadius))
+            .clip(RoundedCornerShape(12.dp))
             .background(if (selected) colors.surfaceElevated else colors.surface)
             .border(
                 width = AurelixMetrics.hairline,
                 color = if (selected) colors.accent else colors.rule,
-                shape = RoundedCornerShape(AurelixMetrics.cardRadius),
+                shape = RoundedCornerShape(12.dp),
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = stringResource(R.string.nodes_auto_title),
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.ink,
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Bolt,
+                contentDescription = null,
+                tint = colors.accentText,
+                modifier = Modifier.size(18.dp),
             )
-            Text(
-                text = stringResource(R.string.nodes_auto_subtitle),
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.inkMuted,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(R.string.nodes_auto_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
+                )
+                Text(
+                    text = stringResource(R.string.nodes_auto_subtitle),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.inkMuted,
+                )
+            }
         }
         if (selected) {
             Icon(
@@ -1406,17 +1427,17 @@ private fun NodeRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = AurelixMetrics.minTouchTarget)
-            .clip(RoundedCornerShape(AurelixMetrics.cardRadius))
+            .clip(RoundedCornerShape(12.dp))
             .background(if (selected) colors.surfaceElevated else colors.surface)
             .border(
                 width = AurelixMetrics.hairline,
                 color = if (selected) colors.accent else colors.rule,
-                shape = RoundedCornerShape(AurelixMetrics.cardRadius),
+                shape = RoundedCornerShape(12.dp),
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Column(
             modifier = Modifier.weight(1f),
@@ -1443,17 +1464,7 @@ private fun NodeRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (latencyMs != null) {
-                val (label, badgeColor) = when {
-                    latencyMs < 0 -> stringResource(R.string.nodes_latency_timeout) to colors.danger
-                    latencyMs < 150 -> stringResource(R.string.nodes_latency_ms, latencyMs) to colors.success
-                    latencyMs < 350 -> stringResource(R.string.nodes_latency_ms, latencyMs) to colors.warning
-                    else -> stringResource(R.string.nodes_latency_ms, latencyMs) to colors.danger
-                }
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = badgeColor,
-                )
+                LatencyChip(latencyMs = latencyMs)
             }
             if (selected) {
                 Icon(
@@ -1483,6 +1494,36 @@ private fun SettingsScreen(
     val colors = AurelixTheme.colors
     val signedIn = state.authState as? AuthSessionState.SignedIn
     val account = signedIn?.accountSummary?.user
+    val selectedMembership = signedIn?.selectedMembership
+    val preferEnglish = LocalConfiguration.current.locales[0]?.language != "zh"
+    var showLanguageDialog by remember { mutableStateOf(false) }
+    var showThemeDialog by remember { mutableStateOf(false) }
+
+    if (showLanguageDialog) {
+        OptionPickerDialog(
+            title = stringResource(R.string.settings_language_label),
+            options = AppLanguage.entries.map { it to it.localizedLabel() },
+            selected = state.language,
+            onSelect = {
+                onSelectLanguage(it)
+                showLanguageDialog = false
+            },
+            onDismiss = { showLanguageDialog = false },
+        )
+    }
+
+    if (showThemeDialog) {
+        OptionPickerDialog(
+            title = stringResource(R.string.settings_theme_label),
+            options = AppThemeMode.entries.map { it to it.localizedLabel() },
+            selected = state.themeMode,
+            onSelect = {
+                onSelectTheme(it)
+                showThemeDialog = false
+            },
+            onDismiss = { showThemeDialog = false },
+        )
+    }
 
     Scaffold(
         containerColor = colors.canvas,
@@ -1498,82 +1539,97 @@ private fun SettingsScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(innerPadding)
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (state.activeNotice != null) {
                 NoticeBanner(notice = state.activeNotice)
             }
 
-            VantagePanel {
-                Text(
-                    text = stringResource(R.string.settings_account_section),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.inkMuted,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
+            // Account + active plan summary card
+            VantagePanel(padding = 14.dp) {
                 Text(
                     text = account?.email.orEmpty(),
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            }
-
-            VantagePanel(modifier = Modifier.clickable(onClick = onOpenDevices)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = AurelixMetrics.minTouchTarget),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_devices_entry),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.ink,
-                    )
-                    Icon(
-                        imageVector = Icons.Default.ChevronRight,
-                        contentDescription = null,
-                        tint = colors.inkMuted,
-                    )
-                }
-            }
-
-            VantagePanel(modifier = Modifier.clickable(onClick = onOpenBypass)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = AurelixMetrics.minTouchTarget),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (selectedMembership != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            text = stringResource(R.string.settings_bypass_entry),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.ink,
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_bypass_count, state.bypassPackages.size),
+                            text = selectedMembership.localizedPlanName(preferEnglish),
                             style = MaterialTheme.typography.labelMedium,
-                            color = colors.inkMuted,
+                            color = colors.accentText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
+                        val expireMs = state.profile?.userInfo?.expireEpochSeconds?.times(1000L)
+                            ?: selectedMembership.expiresAtEpochMs
+                        if (expireMs != null) {
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(
+                                text = stringResource(R.string.plan_expires_short, formatDate(expireMs)),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.inkMuted,
+                            )
+                        }
                     }
-                    Icon(
-                        imageVector = Icons.Default.ChevronRight,
-                        contentDescription = null,
-                        tint = colors.inkMuted,
-                    )
                 }
             }
 
-            if (BuildConfig.ENABLE_DIAGNOSTIC_LOGS) {
-                VantagePanel(modifier = Modifier.clickable(onClick = onOpenDiagnostics)) {
+            // Main grouped settings list
+            VantageGroupedCard {
+                val deviceSummary = selectedMembership?.deviceLimit?.let { limit ->
+                    stringResource(
+                        R.string.settings_devices_summary,
+                        selectedMembership.boundDeviceCount,
+                        limit,
+                    )
+                }
+                SettingsListRow(
+                    title = stringResource(R.string.settings_devices_entry),
+                    trailingText = deviceSummary,
+                    onClick = onOpenDevices,
+                )
+                HorizontalDivider(thickness = AurelixMetrics.hairline, color = colors.rule)
+
+                SettingsListRow(
+                    title = stringResource(R.string.settings_bypass_entry),
+                    trailingText = stringResource(R.string.settings_bypass_summary, state.bypassPackages.size),
+                    onClick = onOpenBypass,
+                )
+                HorizontalDivider(thickness = AurelixMetrics.hairline, color = colors.rule)
+
+                SettingsListRow(
+                    title = stringResource(R.string.settings_language_label),
+                    trailingText = state.language.localizedLabel(),
+                    onClick = { showLanguageDialog = true },
+                )
+                HorizontalDivider(thickness = AurelixMetrics.hairline, color = colors.rule)
+
+                SettingsListRow(
+                    title = stringResource(R.string.settings_theme_label),
+                    trailingText = state.themeMode.localizedLabel(),
+                    onClick = { showThemeDialog = true },
+                )
+
+                if (BuildConfig.ENABLE_DIAGNOSTIC_LOGS) {
+                    HorizontalDivider(thickness = AurelixMetrics.hairline, color = colors.rule)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = AurelixMetrics.minTouchTarget),
+                            .heightIn(min = AurelixMetrics.minTouchTarget)
+                            .background(colors.warning.copy(alpha = 0.08f))
+                            .clickable(onClick = onOpenDiagnostics)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -1585,148 +1641,86 @@ private fun SettingsScreen(
                                 imageVector = Icons.Default.BugReport,
                                 contentDescription = null,
                                 tint = colors.warning,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                             Text(
                                 text = stringResource(R.string.diagnostics_title),
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = colors.ink,
                             )
-                            Text(
+                            VantageChip(
                                 text = stringResource(R.string.diagnostics_debug_badge),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.warning,
+                                textColor = colors.warning,
+                                containerColor = colors.warning.copy(alpha = 0.16f),
                             )
                         }
-                        Icon(
-                            imageVector = Icons.Default.ChevronRight,
-                            contentDescription = null,
-                            tint = colors.inkMuted,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_view_action),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.inkMuted,
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Version & update grouped row
+            VantageGroupedCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = AurelixMetrics.minTouchTarget)
+                        .clickable(
+                            enabled = !state.isCheckingUpdate && state.downloadProgress == null,
+                            onClick = if (state.availableUpdate != null) onDownloadUpdate else onCheckUpdates,
                         )
-                    }
-                }
-            }
-
-            VantagePanel {
-                Text(
-                    text = stringResource(R.string.settings_appearance_section),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.inkMuted,
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = stringResource(R.string.settings_language_label),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.inkSecondary,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AppLanguage.entries.forEach { option ->
-                        val selected = state.language == option
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 42.dp)
-                                .clip(RoundedCornerShape(AurelixMetrics.cardRadius))
-                                .background(if (selected) colors.accent else colors.surfaceControl)
-                                .border(
-                                    width = AurelixMetrics.hairline,
-                                    color = if (selected) colors.accent else colors.rule,
-                                    shape = RoundedCornerShape(AurelixMetrics.cardRadius),
-                                )
-                                .clickable { onSelectLanguage(option) },
-                        ) {
-                            Text(
-                                text = option.localizedLabel(),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (selected) colors.accentInk else colors.ink,
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    text = stringResource(R.string.settings_theme_label),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.inkSecondary,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AppThemeMode.entries.forEach { option ->
-                        val selected = state.themeMode == option
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 42.dp)
-                                .clip(RoundedCornerShape(AurelixMetrics.cardRadius))
-                                .background(if (selected) colors.accent else colors.surfaceControl)
-                                .border(
-                                    width = AurelixMetrics.hairline,
-                                    color = if (selected) colors.accent else colors.rule,
-                                    shape = RoundedCornerShape(AurelixMetrics.cardRadius),
-                                )
-                                .clickable { onSelectTheme(option) },
-                        ) {
-                            Text(
-                                text = option.localizedLabel(),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (selected) colors.accentInk else colors.ink,
-                            )
-                        }
-                    }
-                }
-            }
-
-            VantagePanel {
-                Text(
-                    text = stringResource(R.string.settings_about_section),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.inkMuted,
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "${stringResource(R.string.settings_version_label)}: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.inkSecondary,
-                    )
-                    OutlinedButton(
-                        onClick = if (state.availableUpdate != null) onDownloadUpdate else onCheckUpdates,
-                        enabled = !state.isCheckingUpdate && state.downloadProgress == null,
-                        shape = CircleShape,
-                        border = BorderStroke(AurelixMetrics.hairline, colors.buttonBorder),
-                        modifier = Modifier.heightIn(min = 36.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = when {
-                                state.downloadProgress != null -> stringResource(
-                                    R.string.update_downloading,
-                                    (state.downloadProgress * 100).toInt(),
-                                )
-                                state.availableUpdate != null -> stringResource(R.string.update_download_cta)
-                                state.isCheckingUpdate -> stringResource(R.string.settings_update_checking)
-                                else -> stringResource(R.string.settings_update_check_cta)
-                            },
-                            style = MaterialTheme.typography.labelMedium,
+                            text = stringResource(R.string.settings_version_label),
+                            style = MaterialTheme.typography.bodyMedium,
                             color = colors.ink,
                         )
+                        Text(
+                            text = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.inkMuted,
+                        )
                     }
+                    Text(
+                        text = when {
+                            state.downloadProgress != null -> stringResource(
+                                R.string.update_downloading,
+                                (state.downloadProgress * 100).toInt(),
+                            )
+                            state.availableUpdate != null -> stringResource(R.string.update_download_cta)
+                            state.isCheckingUpdate -> stringResource(R.string.settings_update_checking)
+                            else -> stringResource(R.string.settings_update_check_cta)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.accentText,
+                    )
                 }
             }
 
+            Spacer(modifier = Modifier.height(4.dp))
             OutlinedButton(
                 onClick = onSignOut,
                 shape = CircleShape,
@@ -1747,6 +1741,7 @@ private fun SettingsScreen(
 @Composable
 private fun VantagePanel(
     modifier: Modifier = Modifier,
+    padding: androidx.compose.ui.unit.Dp = 16.dp,
     content: @Composable () -> Unit,
 ) {
     val colors = AurelixTheme.colors
@@ -1760,10 +1755,229 @@ private fun VantagePanel(
                 color = colors.rule,
                 shape = RoundedCornerShape(AurelixMetrics.panelRadius),
             )
-            .padding(18.dp),
+            .padding(padding),
     ) {
         content()
     }
+}
+
+@Composable
+private fun VantageGroupedCard(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val colors = AurelixTheme.colors
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AurelixMetrics.panelRadius))
+            .background(colors.surface)
+            .border(
+                width = AurelixMetrics.hairline,
+                color = colors.rule,
+                shape = RoundedCornerShape(AurelixMetrics.panelRadius),
+            ),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun SettingsListRow(
+    title: String,
+    trailingText: String?,
+    onClick: () -> Unit,
+) {
+    val colors = AurelixTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = AurelixMetrics.minTouchTarget)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.ink,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (!trailingText.isNullOrBlank()) {
+                Text(
+                    text = trailingText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.inkMuted,
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = colors.inkMuted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CircularIconAction(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val colors = AurelixTheme.colors
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(colors.surfaceElevated)
+            .border(AurelixMetrics.hairline, colors.rule, CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun VantageChip(
+    text: String,
+    textColor: Color,
+    containerColor: Color,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(containerColor)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            fontSize = 11.sp,
+            color = textColor,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun LatencyChip(latencyMs: Int) {
+    val colors = AurelixTheme.colors
+    val (label, tint) = when {
+        latencyMs < 0 -> stringResource(R.string.nodes_latency_timeout) to colors.danger
+        latencyMs < 150 -> stringResource(R.string.nodes_latency_ms, latencyMs) to colors.success
+        latencyMs < 350 -> stringResource(R.string.nodes_latency_ms, latencyMs) to colors.warning
+        else -> stringResource(R.string.nodes_latency_ms, latencyMs) to colors.danger
+    }
+    VantageChip(
+        text = label,
+        textColor = tint,
+        containerColor = tint.copy(alpha = 0.14f),
+    )
+}
+
+@Composable
+private fun VantageTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+) {
+    val colors = AurelixTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.inkMuted,
+        )
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            visualTransformation = visualTransformation,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+            cursorBrush = SolidColor(colors.accent),
+            decorationBox = { innerTextField ->
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surfaceElevated)
+                        .border(AurelixMetrics.hairline, colors.rule, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    innerTextField()
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun <T> OptionPickerDialog(
+    title: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = AurelixTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.ink,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                options.forEach { (option, label) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelect(option) }
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        RadioButton(
+                            selected = option == selected,
+                            onClick = { onSelect(option) },
+                            colors = RadioButtonDefaults.colors(
+                                selectedColor = colors.accent,
+                                unselectedColor = colors.inkMuted,
+                            ),
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.ink,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(R.string.dialog_cancel), color = colors.inkSecondary)
+            }
+        },
+    )
 }
 
 @Composable
@@ -2121,11 +2335,15 @@ private fun DiagnosticsLogScreen(
                             color = if (logs.isNotEmpty()) colors.accentText else colors.inkMuted,
                         )
                     }
-                    IconButton(onClick = onRefresh) {
+                    CircularIconAction(
+                        onClick = onRefresh,
+                        modifier = Modifier.padding(end = 12.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = stringResource(R.string.nodes_refresh),
                             tint = colors.inkSecondary,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 },
@@ -2137,19 +2355,42 @@ private fun DiagnosticsLogScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            // Top diagnostic status summary bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(AurelixMetrics.hairline, colors.rule, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.diagnostics_lines_count, logs.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.inkMuted,
+                )
+                VantageChip(
+                    text = stringResource(R.string.diagnostics_stack_badge),
+                    textColor = colors.success,
+                    containerColor = colors.success.copy(alpha = 0.14f),
+                )
+            }
+
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(AurelixMetrics.cardRadius))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(colors.paper)
                     .border(
                         width = AurelixMetrics.hairline,
                         color = colors.rule,
-                        shape = RoundedCornerShape(AurelixMetrics.cardRadius),
+                        shape = RoundedCornerShape(12.dp),
                     )
                     .padding(12.dp),
             ) {
@@ -2164,19 +2405,55 @@ private fun DiagnosticsLogScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         items(logs.size) { index ->
                             val line = logs[index]
-                            val lineColor = when {
-                                line.contains("[ERR]") || line.contains("ERROR", ignoreCase = true) -> colors.danger
-                                line.contains("[WRN]") || line.contains("WARN", ignoreCase = true) -> colors.warning
-                                line.contains("[NET]") || line.contains("[TUN]") -> colors.success
-                                else -> colors.inkSecondary
+                            val styled = remember(line, colors) {
+                                buildAnnotatedString {
+                                    val firstSpace = line.indexOf(' ')
+                                    if (firstSpace > 0 && line.length > firstSpace + 1) {
+                                        val timePart = line.substring(0, firstSpace)
+                                        val rest = line.substring(firstSpace + 1)
+                                        withStyle(SpanStyle(color = colors.inkMuted)) {
+                                            append(timePart)
+                                            append(' ')
+                                        }
+                                        val tagEnd = if (rest.startsWith("[")) rest.indexOf(']') else -1
+                                        if (tagEnd > 0) {
+                                            val tagPart = rest.substring(0, tagEnd + 1)
+                                            val msgPart = rest.substring(tagEnd + 1)
+                                            val tagColor = when {
+                                                tagPart == "[ERR]" -> colors.danger
+                                                tagPart == "[WRN]" -> colors.warning
+                                                tagPart == "[NET]" || tagPart == "[TUN]" -> colors.success
+                                                else -> colors.info
+                                            }
+                                            withStyle(SpanStyle(color = tagColor, fontWeight = FontWeight.Medium)) {
+                                                append(tagPart)
+                                            }
+                                            val bodyColor = when {
+                                                tagPart == "[ERR]" || msgPart.contains("failed", ignoreCase = true) -> colors.danger
+                                                tagPart == "[WRN]" -> colors.warning
+                                                else -> colors.inkSecondary
+                                            }
+                                            withStyle(SpanStyle(color = bodyColor)) {
+                                                append(msgPart)
+                                            }
+                                        } else {
+                                            withStyle(SpanStyle(color = colors.inkSecondary)) {
+                                                append(rest)
+                                            }
+                                        }
+                                    } else {
+                                        withStyle(SpanStyle(color = colors.inkSecondary)) {
+                                            append(line)
+                                        }
+                                    }
+                                }
                             }
                             Text(
-                                text = line,
-                                color = lineColor,
+                                text = styled,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp,

@@ -7,8 +7,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-SING_BOX_VERSION="${SING_BOX_VERSION:-v1.11.4}"
-GO_BUILD_TAGS="with_gvisor,with_quic,with_utls,with_ech,with_clash_api"
+SING_BOX_VERSION="${SING_BOX_VERSION:-v1.14.11}"
+GO_BUILD_TAGS="with_gvisor,with_quic,with_utls,with_clash_api,badlinkname,tfogo_checklinkname0"
 ABIS="arm64-v8a"
 OUTPUT_PATH="$REPO_ROOT/core/vpn/libs/libbox.aar"
 ANDROID_API_LEVEL="26"
@@ -114,7 +114,7 @@ fi
 MISSING_DEPS=()
 command -v git >/dev/null 2>&1 || MISSING_DEPS+=("git")
 command -v go >/dev/null 2>&1 || MISSING_DEPS+=("go")
-command -v gomobile >/dev/null 2>&1 || MISSING_DEPS+=("gomobile (install via: go install -v github.com/sagernet/gomobile/cmd/gomobile@v0.1.4 && go install -v github.com/sagernet/gomobile/cmd/gobind@v0.1.4 && gomobile init)")
+command -v gomobile >/dev/null 2>&1 || MISSING_DEPS+=("gomobile (install via: go install -v github.com/sagernet/gomobile/cmd/gomobile@v0.1.13 && go install -v github.com/sagernet/gomobile/cmd/gobind@v0.1.13 && gomobile init)")
 if [[ -z "${ANDROID_NDK_HOME:-}" ]]; then
   MISSING_DEPS+=("ANDROID_NDK_HOME environment variable (install Android NDK via Android Studio SDK Manager or 'brew install --cask android-ndk')")
 elif [[ ! -d "$ANDROID_NDK_HOME" ]]; then
@@ -158,8 +158,10 @@ echo "==> Building libbox.aar with gomobile..."
     -androidapi "$ANDROID_API_LEVEL" \
     -target "$GOMOBILE_TARGETS" \
     -javapkg="io.nekohasekai" \
+    -libname="box" \
     -tags "$GO_BUILD_TAGS" \
     -trimpath \
+    -buildvcs=false \
     -ldflags="-s -w -buildid=" \
     -o "$OUTPUT_PATH" \
     ./experimental/libbox

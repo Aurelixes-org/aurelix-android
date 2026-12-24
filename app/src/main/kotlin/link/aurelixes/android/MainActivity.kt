@@ -142,6 +142,8 @@ class MainActivity : ComponentActivity() {
         if (uri.scheme == "aurelix" && uri.host == "auth" && uri.path?.startsWith("/callback") == true) {
             val code = uri.getQueryParameter("code")
             val state = uri.getQueryParameter("state")
+            // Clear the consumed deep link data so Activity recreation never replays a stale single-use code.
+            intent.data = null
             viewModel.handleOAuthCallback(code = code, state = state)
         }
     }
