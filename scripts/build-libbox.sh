@@ -153,6 +153,7 @@ mkdir -p "$(dirname "$OUTPUT_PATH")"
 echo "==> Building libbox.aar with gomobile..."
 (
   cd "$WORK_DIR/sing-box"
+  SING_BOX_CLEAN_VERSION="${SING_BOX_VERSION#v}"
   gomobile bind \
     -v \
     -androidapi "$ANDROID_API_LEVEL" \
@@ -162,7 +163,7 @@ echo "==> Building libbox.aar with gomobile..."
     -tags "$GO_BUILD_TAGS" \
     -trimpath \
     -buildvcs=false \
-    -ldflags="-s -w -buildid=" \
+    -ldflags="-X github.com/sagernet/sing-box/constant.Version=${SING_BOX_CLEAN_VERSION} -X runtime.godebugDefault=multipathtcp=0,tlssha1=1 -checklinkname=0 -s -w -buildid=" \
     -o "$OUTPUT_PATH" \
     ./experimental/libbox
 )
