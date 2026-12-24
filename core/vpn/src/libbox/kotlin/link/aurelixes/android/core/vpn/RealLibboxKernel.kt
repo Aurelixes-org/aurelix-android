@@ -3,6 +3,7 @@ package link.aurelixes.android.core.vpn
 import android.net.IpPrefix
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import io.nekohasekai.libbox.BoxService
 import io.nekohasekai.libbox.CommandClientHandler
 import io.nekohasekai.libbox.CommandClientOptions
@@ -304,7 +305,11 @@ private class LibboxPlatformInterfaceImpl(
         return pfd.fd
     }
 
-    override fun writeLog(message: String) = Unit
+    override fun writeLog(message: String) {
+        if (message.isNotBlank()) {
+            Log.d("sing-box", message)
+        }
+    }
 
     override fun useProcFS(): Boolean = false
 

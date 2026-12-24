@@ -11,8 +11,11 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.system.OsConstants
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -316,6 +319,10 @@ class AurelixVpnService : VpnService(), VpnTunHost {
     private fun registerDefaultNetworkCallback() {
         unregisterDefaultNetworkCallback()
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
@@ -345,7 +352,19 @@ class AurelixVpnService : VpnService(), VpnTunHost {
             }
         }
         networkCallback = callback
-        runCatching { cm.registerDefaultNetworkCallback(callback) }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                cm.registerBestMatchingNetworkCallback(
+                    request,
+                    callback,
+                    Handler(Looper.getMainLooper()),
+                )
+            } else {
+                cm.requestNetwork(request, callback)
+            }
+        }.onFailure {
+            runCatching { cm.registerNetworkCallback(request, callback) }
+        }
     }
 
     private fun notifyInterfaceChanged(
@@ -354,10 +373,20 @@ class AurelixVpnService : VpnService(), VpnTunHost {
         linkProperties: LinkProperties? = cm.getLinkProperties(network),
         capabilities: NetworkCapabilities? = cm.getNetworkCapabilities(network),
     ) {
-        val interfaceName = linkProperties?.interfaceName ?: return
-        val interfaceIndex = runCatching {
-            NetworkInterface.getByName(interfaceName)?.index ?: -1
-        }.getOrDefault(-1)
+        // Never feed our own VPN TUN interface back to sing-box as the default outbound interface.
+        if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
+        val interfaceName = linkProperties?.interfaceName?.takeIf { it.isNotBlank() } ?: return
+        if (interfaceName.startsWith("tun")) return
+
+        val sysIfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList().orEmpty() }
+            .getOrDefault(emptyList())
+        val interfaceIndex = sysIfaces.firstOrNull { it.name == interfaceName }?.index
+            ?: runCatching { NetworkInterface.getByName(interfaceName)?.index }.getOrNull()
+            ?: return
+        if (interfaceIndex <= 0) return
+
+        runCatching { setUnderlyingNetworks(arrayOf(network)) }
+
         val isExpensive = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
         val isConstrained = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED) == false
         kernel.onDefaultNetworkChanged(
