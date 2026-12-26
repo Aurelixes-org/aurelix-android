@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import link.aurelixes.android.AppContainer
 import link.aurelixes.android.BuildConfig
@@ -31,6 +32,7 @@ import link.aurelixes.android.core.shared.ClientDeviceInfo
 import link.aurelixes.android.core.shared.RoutingMode
 import link.aurelixes.android.core.shared.SubscriptionProfile
 import link.aurelixes.android.core.shared.VpnConnectionState
+import link.aurelixes.android.core.vpn.NodeLatencyProber
 import link.aurelixes.android.core.vpn.SingBoxConfigBuilder
 import link.aurelixes.android.core.vpn.VpnController
 import java.io.File
@@ -54,6 +56,7 @@ data class AurelixUiState(
     val language: AppLanguage = AppLanguage.SYSTEM,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val diagnosticLogs: List<String> = emptyList(),
+    val isDiagnosticLoggingEnabled: Boolean = false,
     val activeNotice: AppNotice? = null,
 )
 
@@ -61,6 +64,7 @@ class AurelixViewModel(
     private val authSessionManager: AuthSessionManager,
     private val profileManager: ProfileManager,
     private val vpnController: VpnController,
+    private val latencyProber: NodeLatencyProber,
     private val tokenStore: EncryptedTokenStore,
     private val appUpdater: AppUpdater,
     private val isKernelBundled: Boolean,
@@ -79,9 +83,13 @@ class AurelixViewModel(
     private val language = MutableStateFlow(loadStoredLanguage())
     private val themeMode = MutableStateFlow(loadStoredThemeMode())
     private val diagnosticLogs = MutableStateFlow<List<String>>(emptyList())
+    private val isDiagnosticLoggingEnabled = MutableStateFlow(vpnController.isDiagnosticLoggingEnabled())
 
-    @Volatile
-    private var connectInFlight: Boolean = false
+    private val isPreparingConnect = MutableStateFlow(false)
+    private var connectJob: Job? = null
+    private val directNodeLatencies = MutableStateFlow<Map<String, Int>>(emptyMap())
+    private val isTestingDirectLatency = MutableStateFlow(false)
+    private var latencyTestJob: Job? = null
 
     val uiState: StateFlow<AurelixUiState> = combine(
         combine(
@@ -91,8 +99,8 @@ class AurelixViewModel(
             vpnController.routingMode,
         ) { auth, profile, vpn, mode -> Quad(auth, profile, vpn, mode) },
         combine(
-            vpnController.nodeLatencies,
-            vpnController.isTestingLatency,
+            combine(vpnController.nodeLatencies, directNodeLatencies) { vpn, direct -> vpn + direct },
+            combine(vpnController.isTestingLatency, isTestingDirectLatency) { vpn, direct -> vpn || direct },
             selectedAutoMode,
             isRefreshingProfile,
         ) { latencies, testing, autoMode, refreshing -> Quad(latencies, testing, autoMode, refreshing) },
@@ -111,13 +119,23 @@ class AurelixViewModel(
         combine(
             diagnosticLogs,
             activeNotice,
-        ) { logs, notice -> logs to notice },
+            isPreparingConnect,
+            isDiagnosticLoggingEnabled,
+        ) { logs, notice, preparing, diagEnabled -> Quad(logs, notice, preparing, diagEnabled) },
     ) { core, vpnMeta, m3, prefs, extra ->
-        val vpnNotice = (core.third as? VpnConnectionState.Failed)?.notice
+        val rawVpnState = core.third
+        val effectiveVpnState = if (
+            extra.third && (rawVpnState is VpnConnectionState.Stopped || rawVpnState is VpnConnectionState.Failed)
+        ) {
+            VpnConnectionState.Starting
+        } else {
+            rawVpnState
+        }
+        val vpnNotice = (effectiveVpnState as? VpnConnectionState.Failed)?.notice
         AurelixUiState(
             authState = core.first,
             profile = core.second,
-            vpnState = core.third,
+            vpnState = effectiveVpnState,
             routingMode = core.fourth,
             selectedAutoMode = vpnMeta.third,
             nodeLatencies = vpnMeta.first,
@@ -133,6 +151,7 @@ class AurelixViewModel(
             language = prefs.third,
             themeMode = prefs.fourth,
             diagnosticLogs = extra.first,
+            isDiagnosticLoggingEnabled = extra.fourth,
             activeNotice = extra.second ?: vpnNotice,
         )
     }.stateIn(
@@ -144,6 +163,7 @@ class AurelixViewModel(
             bypassPackages = bypassPackages.value,
             language = language.value,
             themeMode = themeMode.value,
+            isDiagnosticLoggingEnabled = isDiagnosticLoggingEnabled.value,
         ),
     )
 
@@ -266,24 +286,29 @@ class AurelixViewModel(
 
     fun isVpnActiveOrStarting(): Boolean {
         val state = vpnController.connectionState.value
-        return connectInFlight || state.isActive || state is VpnConnectionState.Starting || state is VpnConnectionState.Reconnecting
+        return isPreparingConnect.value || state.isActive || state is VpnConnectionState.Starting || state is VpnConnectionState.Reconnecting
     }
 
     fun disconnectVpn() {
-        connectInFlight = false
-        vpnController.appendDiagnosticLog("UI", "disconnectVpn state=${vpnController.connectionState.value}")
+        val wasPreparing = isPreparingConnect.value
+        connectJob?.cancel()
+        connectJob = null
+        isPreparingConnect.value = false
+        vpnController.appendDiagnosticLog("UI", "disconnectVpn state=${vpnController.connectionState.value} wasPreparing=$wasPreparing")
         viewModelScope.launch {
             activeNotice.value = null
-            vpnController.disconnect()
+            if (!wasPreparing || vpnController.connectionState.value !is VpnConnectionState.Stopped) {
+                vpnController.disconnect()
+            }
         }
     }
 
     fun connectVpnAfterPermissionGranted() {
-        if (connectInFlight) return
-        connectInFlight = true
-        viewModelScope.launch {
+        if (isPreparingConnect.value || vpnController.connectionState.value is VpnConnectionState.Starting) return
+        isPreparingConnect.value = true
+        dismissNotice()
+        connectJob = viewModelScope.launch {
             try {
-                dismissNotice()
                 vpnController.appendDiagnosticLog("APP", "connectVpn start (autoMode=${selectedAutoMode.value})")
                 val signedIn = authSessionManager.state.value as? AuthSessionState.SignedIn
                 val membershipId = signedIn?.selectedMembership?.membershipId
@@ -318,7 +343,8 @@ class AurelixViewModel(
                     bypassPackages = bypassPackages.value,
                 )
             } finally {
-                connectInFlight = false
+                isPreparingConnect.value = false
+                connectJob = null
             }
         }
     }
@@ -355,12 +381,33 @@ class AurelixViewModel(
     }
 
     fun runLatencyTest() {
-        if (!vpnController.connectionState.value.isActive) {
-            showNotice(AppNotice.ConnectRequiredForLatencyTest)
+        val nodes = profileManager.profile.value?.primaryGroup?.nodes.orEmpty()
+        if (nodes.isEmpty()) {
+            showNotice(AppNotice.SubscriptionEmpty)
             return
         }
-        viewModelScope.launch {
-            vpnController.runUrlTest(SingBoxConfigBuilder.DEFAULT_PROXY_TAG)
+        if (isTestingDirectLatency.value) return
+        dismissNotice()
+        latencyTestJob?.cancel()
+        isTestingDirectLatency.value = true
+        latencyTestJob = viewModelScope.launch {
+            vpnController.appendDiagnosticLog("PROBE", "direct latency test started nodes=${nodes.size}")
+            try {
+                val results = latencyProber.probeAll(
+                    nodes = nodes,
+                    onNodeResult = { nodeId, latencyMs ->
+                        directNodeLatencies.update { current -> current + (nodeId to latencyMs) }
+                    },
+                )
+                val reachable = results.values.count { it > 0 }
+                vpnController.appendDiagnosticLog(
+                    "PROBE",
+                    "direct latency test finished reachable=$reachable/${results.size}",
+                )
+            } finally {
+                isTestingDirectLatency.value = false
+                latencyTestJob = null
+            }
         }
     }
 
@@ -371,6 +418,21 @@ class AurelixViewModel(
     fun clearDiagnosticLogs() {
         vpnController.clearDiagnosticLogs()
         diagnosticLogs.value = emptyList()
+    }
+
+    fun setDiagnosticLoggingEnabled(enabled: Boolean) {
+        vpnController.setDiagnosticLoggingEnabled(enabled)
+        isDiagnosticLoggingEnabled.value = enabled
+        if (enabled) {
+            vpnController.appendDiagnosticLog(
+                "APP",
+                "diagnostic logging enabled v${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE}) api=${Build.VERSION.SDK_INT}",
+            )
+            diagnosticLogs.value = vpnController.readDiagnosticLogs()
+        } else {
+            vpnController.clearDiagnosticLogs()
+            diagnosticLogs.value = emptyList()
+        }
     }
 
     fun loadDevices() {
@@ -498,6 +560,13 @@ class AurelixViewModel(
     }
 
     fun signOut() {
+        connectJob?.cancel()
+        connectJob = null
+        isPreparingConnect.value = false
+        latencyTestJob?.cancel()
+        latencyTestJob = null
+        isTestingDirectLatency.value = false
+        directNodeLatencies.value = emptyMap()
         viewModelScope.launch {
             vpnController.disconnect()
             profileManager.clear()
@@ -600,6 +669,7 @@ class AurelixViewModel(
                         authSessionManager = container.authSessionManager,
                         profileManager = container.profileManager,
                         vpnController = container.vpnController,
+                        latencyProber = container.latencyProber,
                         tokenStore = container.tokenStore,
                         appUpdater = container.appUpdater,
                         isKernelBundled = container.libboxBridge.isBinaryAvailable,

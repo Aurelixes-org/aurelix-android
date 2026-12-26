@@ -22,8 +22,8 @@ android {
         targetSdk = 35
         versionCode = rootProject.extra["aurelixVersionCode"] as Int
         versionName = rootProject.extra["aurelixVersionName"] as String
-        // Toggle to false once connectivity debugging is complete to hide Diagnostics Logs UI.
-        buildConfigField("boolean", "ENABLE_DIAGNOSTIC_LOGS", "true")
+        // Default off; users can unlock verbose diagnostic logs at runtime by tapping Version 5 times.
+        buildConfigField("boolean", "ENABLE_DIAGNOSTIC_LOGS", "false")
     }
 
     val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")

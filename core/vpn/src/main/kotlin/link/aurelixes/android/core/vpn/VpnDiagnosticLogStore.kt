@@ -13,8 +13,28 @@ import java.time.format.DateTimeFormatter
  */
 class VpnDiagnosticLogStore(
     private val logFile: File,
+    private val flagFile: File = defaultVerboseFlagFile(logFile),
 ) {
     private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+
+    val isVerboseLoggingEnabled: Boolean
+        get() = flagFile.exists()
+
+    @Synchronized
+    fun setVerboseLoggingEnabled(enabled: Boolean) {
+        runCatching {
+            if (enabled) {
+                flagFile.parentFile?.mkdirs()
+                if (!flagFile.exists()) {
+                    flagFile.writeText("1", Charsets.UTF_8)
+                }
+            } else {
+                if (flagFile.exists()) {
+                    flagFile.delete()
+                }
+            }
+        }
+    }
 
     @Synchronized
     fun append(tag: String, message: String) {
@@ -23,6 +43,7 @@ class VpnDiagnosticLogStore(
 
     @Synchronized
     fun appendAll(tag: String, messages: List<String>) {
+        if (!isVerboseLoggingEnabled && tag !in ALWAYS_RECORDED_TAGS) return
         val cleaned = messages.mapNotNull { msg -> msg.trim().takeIf { it.isNotEmpty() } }
         if (cleaned.isEmpty()) return
         runCatching {
@@ -30,7 +51,9 @@ class VpnDiagnosticLogStore(
             val ts = LocalTime.now().format(timeFormatter)
             val payload = buildString {
                 cleaned.forEach { clean ->
-                    runCatching { Log.i("AurelixDiag", "[$tag] $clean") }
+                    if (isVerboseLoggingEnabled) {
+                        runCatching { Log.i("AurelixDiag", "[$tag] $clean") }
+                    }
                     append(ts).append(" [").append(tag).append("] ").append(clean).append('\n')
                 }
             }
@@ -99,7 +122,11 @@ class VpnDiagnosticLogStore(
     companion object {
         const val MAX_LINES = 2000
         private const val MAX_FILE_BYTES = 512L * 1024L
+        private val ALWAYS_RECORDED_TAGS = setOf("ERR", "CRASH")
 
         fun defaultFile(filesDir: File): File = File(File(filesDir, "libbox"), "diagnostics.log")
+
+        fun defaultVerboseFlagFile(logFile: File): File =
+            File(logFile.parentFile ?: File("."), "debug_logging.enabled")
     }
 }

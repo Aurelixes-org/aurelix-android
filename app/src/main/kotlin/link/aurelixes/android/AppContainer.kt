@@ -15,8 +15,10 @@ import link.aurelixes.android.core.service.ProfileCacheStore
 import link.aurelixes.android.core.service.ProfileManager
 import link.aurelixes.android.core.service.Sha256HwidProvider
 import link.aurelixes.android.core.service.TinkEncryptedTokenStore
+import link.aurelixes.android.core.vpn.AndroidDirectNodeLatencyProber
 import link.aurelixes.android.core.vpn.AndroidVpnController
 import link.aurelixes.android.core.vpn.LibboxBridge
+import link.aurelixes.android.core.vpn.NodeLatencyProber
 import link.aurelixes.android.core.vpn.SingBoxConfigBuilder
 import link.aurelixes.android.core.vpn.StubLibboxBridge
 import link.aurelixes.android.core.vpn.StubVpnController
@@ -41,6 +43,7 @@ class AppContainer(
         configBuilder = configBuilder,
         libboxBridge = libboxBridge,
     ),
+    val latencyProber: NodeLatencyProber = AndroidDirectNodeLatencyProber(),
 ) {
     val authSessionManager: AuthSessionManager = AuthSessionManager(
         api = api,
@@ -80,6 +83,7 @@ class AppContainer(
                     )
                 },
             )
+            val latencyProber = AndroidDirectNodeLatencyProber(context = appContext)
             return AppContainer(
                 api = liveApi,
                 tokenStore = tokenStore,
@@ -87,6 +91,7 @@ class AppContainer(
                 hwidProvider = hwidProvider,
                 configBuilder = configBuilder,
                 vpnController = vpnController,
+                latencyProber = latencyProber,
             )
         }
     }

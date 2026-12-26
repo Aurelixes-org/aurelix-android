@@ -7,9 +7,12 @@ import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -49,6 +52,8 @@ interface VpnController {
     fun readDiagnosticLogs(): List<String> = emptyList()
     fun clearDiagnosticLogs() = Unit
     fun appendDiagnosticLog(tag: String, message: String) = Unit
+    fun isDiagnosticLoggingEnabled(): Boolean = false
+    fun setDiagnosticLoggingEnabled(enabled: Boolean) = Unit
 }
 
 /**
@@ -135,35 +140,58 @@ class AndroidVpnController(
         currentBypassPackages = bypassPackages
         val mode = _routingMode.value
 
-        val cacheFilePath = File(File(appContext.filesDir, "libbox"), "cache.db").absolutePath
-        val localRuleSets = RuleSetAssetExtractor.ensureExtracted(appContext)
-        diagnosticLogs.append(
-            "VPN",
-            "connect requested mode=${mode.wireValue} node=${selectedNodeId ?: "AUTO"} bypass=${bypassPackages.size} ruleSets=${localRuleSets.keys}",
-        )
-        val builtConfig = configBuilder.build(
-            rawConfigJson = rawConfigJson,
-            routingMode = mode,
-            selectedNodeId = selectedNodeId,
-            localOptions = SingBoxLocalOptions(
-                cacheFilePath = cacheFilePath,
-                localRuleSetPaths = localRuleSets,
-                enableInfoLogs = enableDiagnosticLogs,
-            ),
-        )
-        val effectiveJson = builtConfig.getOrElse { err ->
+        _connectionState.value = VpnConnectionState.Starting
+        mainHandler.removeCallbacks(startTimeoutRunnable)
+        mainHandler.postDelayed(startTimeoutRunnable, START_TIMEOUT_MS)
+
+        val buildOutcome = try {
+            withContext(Dispatchers.IO) {
+                val cacheFilePath = File(File(appContext.filesDir, "libbox"), "cache.db").absolutePath
+                val localRuleSets = RuleSetAssetExtractor.ensureExtracted(appContext)
+                diagnosticLogs.append(
+                    "VPN",
+                    "connect requested mode=${mode.wireValue} node=${selectedNodeId ?: "AUTO"} bypass=${bypassPackages.size} ruleSets=${localRuleSets.keys}",
+                )
+                val verboseLogs = enableDiagnosticLogs || diagnosticLogs.isVerboseLoggingEnabled
+                val builtConfig = configBuilder.build(
+                    rawConfigJson = rawConfigJson,
+                    routingMode = mode,
+                    selectedNodeId = selectedNodeId,
+                    localOptions = SingBoxLocalOptions(
+                        cacheFilePath = cacheFilePath,
+                        localRuleSetPaths = localRuleSets,
+                        enableInfoLogs = verboseLogs,
+                    ),
+                )
+                builtConfig.map { jsonStr ->
+                    val summary = if (verboseLogs) summarizeBuiltConfig(jsonStr) else ""
+                    jsonStr to summary
+                }
+            }
+        } catch (e: CancellationException) {
+            mainHandler.removeCallbacks(startTimeoutRunnable)
+            if (_connectionState.value is VpnConnectionState.Starting) {
+                _connectionState.value = VpnConnectionState.Stopped
+            }
+            throw e
+        }
+
+        if (_connectionState.value !is VpnConnectionState.Starting) {
+            mainHandler.removeCallbacks(startTimeoutRunnable)
+            return
+        }
+
+        val (effectiveJson, summary) = buildOutcome.getOrElse { err ->
+            mainHandler.removeCallbacks(startTimeoutRunnable)
             diagnosticLogs.append("ERR", "config build failed: ${err.message ?: err.javaClass.simpleName}")
             _connectionState.value = VpnConnectionState.Failed(
                 AppNotice.ConfigValidationFailed(reasonCode = "invalid_sing_box_json"),
             )
             return
         }
-        diagnosticLogs.append("VPN", "config built (${effectiveJson.length} bytes): ${summarizeBuiltConfig(effectiveJson)}")
+        diagnosticLogs.append("VPN", "config built (${effectiveJson.length} bytes): $summary")
         diagnosticLogs.append("VPN", "calling startForegroundService(ACTION_START)")
 
-        _connectionState.value = VpnConnectionState.Starting
-        mainHandler.removeCallbacks(startTimeoutRunnable)
-        mainHandler.postDelayed(startTimeoutRunnable, START_TIMEOUT_MS)
         val copy = notificationCopyProvider()
         val startIntent = Intent(appContext, AurelixVpnService::class.java).apply {
             action = VpnIpcContract.ACTION_START
@@ -246,6 +274,13 @@ class AndroidVpnController(
 
     override fun appendDiagnosticLog(tag: String, message: String) {
         diagnosticLogs.append(tag, message)
+    }
+
+    override fun isDiagnosticLoggingEnabled(): Boolean =
+        enableDiagnosticLogs || diagnosticLogs.isVerboseLoggingEnabled
+
+    override fun setDiagnosticLoggingEnabled(enabled: Boolean) {
+        diagnosticLogs.setVerboseLoggingEnabled(enabled)
     }
 
     private fun handleStateBroadcast(intent: Intent) {

@@ -79,7 +79,7 @@ class RealLibboxKernel : LibboxKernel {
             tempPath = tempDir.absolutePath
             fixAndroidStack = true
             logMaxLines = 300
-            debug = true
+            debug = false
         }
         Libbox.setup(options)
     }
@@ -108,6 +108,7 @@ class RealLibboxKernel : LibboxKernel {
             override fun triggerNativeCrash() = Unit
             override fun connectSSHAgent(): Int = -1
             override fun writeDebugMessage(message: String?) {
+                if (!tunHost.isVerboseLoggingEnabled) return
                 val text = message?.trim().orEmpty()
                 if (text.isNotEmpty()) {
                     Log.d("sing-box", text)
@@ -123,7 +124,9 @@ class RealLibboxKernel : LibboxKernel {
 
         server.startOrReloadService(configJson, OverrideOptions())
         tunHost.recordDiagnosticLog("BOX", "startOrReloadService succeeded")
-        startLogSubscription(tunHost)
+        if (tunHost.isVerboseLoggingEnabled) {
+            startLogSubscription(tunHost)
+        }
     }.onFailure { err ->
         tunHost.recordDiagnosticLog("ERR", "kernel.start failed: ${err.javaClass.simpleName}: ${err.message}")
         stop()

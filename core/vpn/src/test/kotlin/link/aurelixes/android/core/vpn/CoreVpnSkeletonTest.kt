@@ -7,11 +7,18 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import link.aurelixes.android.core.shared.AppNotice
+import link.aurelixes.android.core.shared.ProxyNode
 import link.aurelixes.android.core.shared.RoutingMode
 import link.aurelixes.android.core.shared.VpnConnectionState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
 
 class CoreVpnSkeletonTest {
 
@@ -185,5 +192,123 @@ class CoreVpnSkeletonTest {
         assertTrue(controller.connectionState.value is VpnConnectionState.Failed)
         val failed = controller.connectionState.value as VpnConnectionState.Failed
         assertTrue(failed.notice is AppNotice.ConfigValidationFailed)
+    }
+
+    @Test
+    fun directNodeLatencyProberMeasuresLoopbackTcpAndQuicUdpAndDetectsFakeIp() = runTest {
+        val packet = AndroidDirectNodeLatencyProber.makeQuicVersionNegotiationProbePacket()
+        assertEquals(1200, packet.size)
+        assertEquals(0xC0.toByte(), packet[0])
+        assertEquals(0x0A.toByte(), packet[1])
+        assertEquals(0x0A.toByte(), packet[2])
+        assertEquals(0x0A.toByte(), packet[3])
+        assertEquals(0x0A.toByte(), packet[4])
+        assertEquals(8.toByte(), packet[5])
+        assertEquals(8.toByte(), packet[14])
+
+        assertTrue(AndroidDirectNodeLatencyProber.isFakeIpAddress(InetAddress.getByName("198.18.0.1")))
+        assertTrue(AndroidDirectNodeLatencyProber.isFakeIpAddress(InetAddress.getByName("198.19.255.254")))
+        assertFalse(AndroidDirectNodeLatencyProber.isFakeIpAddress(InetAddress.getByName("1.1.1.1")))
+        assertTrue(AndroidDirectNodeLatencyProber.isQuicProtocol("hysteria2"))
+        assertTrue(AndroidDirectNodeLatencyProber.isQuicProtocol("TUIC"))
+        assertFalse(AndroidDirectNodeLatencyProber.isQuicProtocol("vless"))
+
+        val prober = AndroidDirectNodeLatencyProber(context = null)
+        val tcpServer = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+        val udpServer = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        udpServer.soTimeout = 3_000
+
+        val tcpAcceptThread = thread(isDaemon = true) {
+            runCatching { tcpServer.accept().use { } }
+        }
+        val udpEchoThread = thread(isDaemon = true) {
+            runCatching {
+                val buf = ByteArray(2048)
+                val incoming = DatagramPacket(buf, buf.size)
+                udpServer.receive(incoming)
+                val reply = byteArrayOf(0x80.toByte(), 0x00, 0x00, 0x00, 0x00)
+                udpServer.send(DatagramPacket(reply, reply.size, incoming.address, incoming.port))
+            }
+        }
+
+        try {
+            val nodes = listOf(
+                ProxyNode(
+                    id = "tcp-node",
+                    name = "TCP Node",
+                    regionCode = "JP",
+                    protocol = "vless",
+                    server = "127.0.0.1",
+                    serverPort = tcpServer.localPort,
+                ),
+                ProxyNode(
+                    id = "quic-node",
+                    name = "QUIC Node",
+                    regionCode = "SG",
+                    protocol = "hysteria2",
+                    server = "127.0.0.1",
+                    serverPort = udpServer.localPort,
+                ),
+                ProxyNode(
+                    id = "missing-endpoint",
+                    name = "Missing",
+                    regionCode = "US",
+                    protocol = "vless",
+                ),
+            )
+
+            val streamed = mutableMapOf<String, Int>()
+            val results = prober.probeAll(nodes = nodes, timeoutMs = 1_500) { id, rtt ->
+                synchronized(streamed) { streamed[id] = rtt }
+            }
+
+            assertTrue((results["tcp-node"] ?: -1) > 0)
+            assertTrue((results["quic-node"] ?: -1) > 0)
+            assertEquals(NodeLatencyProber.TIMEOUT_RESULT, results["missing-endpoint"])
+            assertEquals(results, streamed)
+        } finally {
+            runCatching { tcpServer.close() }
+            runCatching { udpServer.close() }
+            tcpAcceptThread.join(1_000)
+            udpEchoThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun diagnosticLogStoreSuppressesVerboseLogsByDefaultAndRecordsWhenEnabled() {
+        val tempDir = java.nio.file.Files.createTempDirectory("aurelix-diag-test").toFile()
+        try {
+            val logFile = VpnDiagnosticLogStore.defaultFile(tempDir)
+            val store = VpnDiagnosticLogStore(logFile)
+
+            // Default off: verbose logs are suppressed, only ERR/CRASH are kept
+            assertFalse(store.isVerboseLoggingEnabled)
+            store.append("APP", "launch info")
+            store.append("BOX", "noisy sing-box info")
+            assertTrue(store.readLines().isEmpty())
+
+            store.append("ERR", "fatal start error")
+            assertEquals(1, store.readLines().size)
+            assertTrue(store.readLines().first().contains("[ERR] fatal start error"))
+
+            // Turning on persists via cross-process flag file and captures verbose logs
+            store.setVerboseLoggingEnabled(true)
+            assertTrue(store.isVerboseLoggingEnabled)
+            val otherProcessStore = VpnDiagnosticLogStore(logFile)
+            assertTrue(otherProcessStore.isVerboseLoggingEnabled)
+
+            otherProcessStore.append("VPN", "connected")
+            assertEquals(2, store.readLines().size)
+            assertTrue(store.readLines().last().contains("[VPN] connected"))
+
+            // Turning off stops verbose logs again
+            store.setVerboseLoggingEnabled(false)
+            assertFalse(otherProcessStore.isVerboseLoggingEnabled)
+            store.clear()
+            otherProcessStore.append("NET", "iface changed")
+            assertTrue(store.readLines().isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

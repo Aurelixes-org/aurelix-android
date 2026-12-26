@@ -93,6 +93,9 @@ class AurelixVpnService : VpnService(), VpnTunHost {
     override val bypassPackages: Set<String>
         get() = currentBypassPackages
 
+    override val isVerboseLoggingEnabled: Boolean
+        get() = diagnosticLogs.isVerboseLoggingEnabled
+
     override fun hasVpnPermission(): Boolean = prepare(this) == null
 
     override fun createVpnBuilder(): Builder = Builder()

@@ -111,6 +111,7 @@
     <string name="diagnostics_copy">复制</string>
     <string name="diagnostics_copy_all">复制全部日志</string>
     <string name="diagnostics_clear">清空日志</string>
+    <string name="diagnostics_disable">关闭调试</string>
 
     <!-- In-app updater -->
     <string name="update_banner_title">发现新版本 v%1$s</string>

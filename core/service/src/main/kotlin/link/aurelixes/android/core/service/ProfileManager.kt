@@ -5,7 +5,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -141,12 +144,18 @@ object SingBoxProfileParser {
             if (type == "selector") {
                 selectorObjects.add(obj)
             } else if (type !in nonNodeTypes) {
+                val server = obj["server"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val serverPort = obj["server_port"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                    ?.takeIf { it in 1..65535 }
+                    ?: parseFirstPortFromRange(obj["server_ports"])
                 nodeByTag[tag] = ProxyNode(
                     id = tag,
                     name = tag,
                     regionCode = ProxyRegionFlag.isoCode(tag).orEmpty(),
                     protocol = type,
                     latencyMs = null,
+                    server = server,
+                    serverPort = serverPort,
                 )
             }
         }
@@ -198,6 +207,16 @@ object SingBoxProfileParser {
             etag = etag,
             userInfo = userInfo,
         )
+    }
+
+    private fun parseFirstPortFromRange(element: JsonElement?): Int? {
+        val raw = when (element) {
+            is JsonPrimitive -> element.contentOrNull
+            is JsonArray -> (element.firstOrNull() as? JsonPrimitive)?.contentOrNull
+            else -> null
+        } ?: return null
+        val firstToken = raw.trim().substringBefore(':').substringBefore('-')
+        return firstToken.toIntOrNull()?.takeIf { it in 1..65535 }
     }
 }
 

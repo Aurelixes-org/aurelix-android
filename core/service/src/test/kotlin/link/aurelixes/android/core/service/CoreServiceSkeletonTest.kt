@@ -344,4 +344,33 @@ class CoreServiceSkeletonTest {
         assertTrue(offlineManager.state.value is AuthSessionState.SignedIn)
         assertNotNull(store.readTokens())
     }
+
+    @Test
+    fun singBoxProfileParserExtractsServerAndPortIncludingPortHoppingRange() {
+        val rawJson = """
+            {
+              "outbounds": [
+                { "type": "selector", "tag": "PROXY", "outbounds": ["AUTO", "jp-vless", "sg-hy2"] },
+                { "type": "vless", "tag": "jp-vless", "server": "jp.example.com", "server_port": 443 },
+                { "type": "hysteria2", "tag": "sg-hy2", "server": "sg.example.com", "server_ports": "20000:30000" }
+              ]
+            }
+        """.trimIndent()
+
+        val profile = SingBoxProfileParser.parse(
+            membershipId = "m1",
+            profileName = "Pro",
+            rawSingBoxConfigJson = rawJson,
+            etag = null,
+            userInfo = null,
+            updatedAtEpochMs = 1_700_000_000_000L,
+        )
+
+        val nodes = profile.primaryGroup!!.nodes
+        assertEquals(2, nodes.size)
+        assertEquals("jp.example.com", nodes[0].server)
+        assertEquals(443, nodes[0].serverPort)
+        assertEquals("sg.example.com", nodes[1].server)
+        assertEquals(20000, nodes[1].serverPort)
+    }
 }

@@ -77,6 +77,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -307,6 +308,7 @@ fun AurelixApp(
                                         onDownloadUpdate = onDownloadAndInstallUpdate,
                                         onSelectLanguage = viewModel::setLanguage,
                                         onSelectTheme = viewModel::setThemeMode,
+                                        onSetDiagnosticLoggingEnabled = viewModel::setDiagnosticLoggingEnabled,
                                         onSignOut = viewModel::signOut,
                                     )
                                 }
@@ -325,15 +327,17 @@ fun AurelixApp(
                                         onTogglePackage = viewModel::toggleBypassPackage,
                                     )
                                 }
-                                if (BuildConfig.ENABLE_DIAGNOSTIC_LOGS) {
-                                    composable(Routes.DIAGNOSTICS) {
-                                        DiagnosticsLogScreen(
-                                            logs = state.diagnosticLogs,
-                                            onBack = { navController.popBackStack() },
-                                            onRefresh = viewModel::refreshDiagnosticLogs,
-                                            onClear = viewModel::clearDiagnosticLogs,
-                                        )
-                                    }
+                                composable(Routes.DIAGNOSTICS) {
+                                    DiagnosticsLogScreen(
+                                        logs = state.diagnosticLogs,
+                                        onBack = { navController.popBackStack() },
+                                        onRefresh = viewModel::refreshDiagnosticLogs,
+                                        onClear = viewModel::clearDiagnosticLogs,
+                                        onDisableDiagnostics = {
+                                            viewModel.setDiagnosticLoggingEnabled(false)
+                                            navController.popBackStack()
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -1282,9 +1286,10 @@ private fun NodesScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.nodes_screen_title), color = colors.ink) },
                 actions = {
+                    val canTestLatency = !state.isTestingLatency && !group?.nodes.isNullOrEmpty()
                     TextButton(
                         onClick = onRunLatencyTest,
-                        enabled = !state.isTestingLatency,
+                        enabled = canTestLatency,
                     ) {
                         Text(
                             text = if (state.isTestingLatency) {
@@ -1293,7 +1298,7 @@ private fun NodesScreen(
                                 stringResource(R.string.nodes_test_latency)
                             },
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (!state.isTestingLatency && state.vpnState.isActive) colors.accentText else colors.inkSecondary,
+                            color = if (canTestLatency) colors.accentText else colors.inkSecondary,
                         )
                     }
                     CircularIconAction(
@@ -1496,6 +1501,7 @@ private fun SettingsScreen(
     onDownloadUpdate: () -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
     onSelectTheme: (AppThemeMode) -> Unit,
+    onSetDiagnosticLoggingEnabled: (Boolean) -> Unit,
     onSignOut: () -> Unit,
 ) {
     val colors = AurelixTheme.colors
@@ -1505,6 +1511,8 @@ private fun SettingsScreen(
     val preferEnglish = LocalConfiguration.current.locales[0]?.language != "zh"
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
+    var versionTapCount by remember { mutableIntStateOf(0) }
+    var lastVersionTapMs by remember { mutableLongStateOf(0L) }
 
     if (showLanguageDialog) {
         OptionPickerDialog(
@@ -1628,7 +1636,7 @@ private fun SettingsScreen(
                     onClick = { showThemeDialog = true },
                 )
 
-                if (BuildConfig.ENABLE_DIAGNOSTIC_LOGS) {
+                if (state.isDiagnosticLoggingEnabled) {
                     HorizontalDivider(thickness = AurelixMetrics.hairline, color = colors.rule)
                     Row(
                         modifier = Modifier
@@ -1681,16 +1689,26 @@ private fun SettingsScreen(
                 }
             }
 
-            // Version & update grouped row
+            // Version & update grouped row (tap 5 times to unlock diagnostic logs)
             VantageGroupedCard {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = AurelixMetrics.minTouchTarget)
-                        .clickable(
-                            enabled = !state.isCheckingUpdate && state.downloadProgress == null,
-                            onClick = if (state.availableUpdate != null) onDownloadUpdate else onCheckUpdates,
-                        )
+                        .clickable {
+                            val now = System.currentTimeMillis()
+                            val nextCount = if (now - lastVersionTapMs <= 1_500L) versionTapCount + 1 else 1
+                            lastVersionTapMs = now
+                            if (!state.isDiagnosticLoggingEnabled && nextCount >= 5) {
+                                versionTapCount = 0
+                                onSetDiagnosticLoggingEnabled(true)
+                            } else {
+                                versionTapCount = nextCount
+                                if (nextCount == 1 && !state.isCheckingUpdate && state.downloadProgress == null) {
+                                    if (state.availableUpdate != null) onDownloadUpdate() else onCheckUpdates()
+                                }
+                            }
+                        }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -2323,6 +2341,7 @@ private fun DiagnosticsLogScreen(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onClear: () -> Unit,
+    onDisableDiagnostics: () -> Unit,
 ) {
     val colors = AurelixTheme.colors
     val clipboard = LocalClipboardManager.current
@@ -2386,20 +2405,36 @@ private fun DiagnosticsLogScreen(
                     .clip(RoundedCornerShape(12.dp))
                     .background(colors.surface)
                     .border(AurelixMetrics.hairline, colors.rule, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = stringResource(R.string.diagnostics_lines_count, logs.size),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.inkMuted,
-                )
-                VantageChip(
-                    text = stringResource(R.string.diagnostics_stack_badge),
-                    textColor = colors.success,
-                    containerColor = colors.success.copy(alpha = 0.14f),
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.diagnostics_lines_count, logs.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.inkMuted,
+                    )
+                    VantageChip(
+                        text = stringResource(R.string.diagnostics_stack_badge),
+                        textColor = colors.success,
+                        containerColor = colors.success.copy(alpha = 0.14f),
+                    )
+                }
+                TextButton(
+                    onClick = onDisableDiagnostics,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.heightIn(min = 32.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.diagnostics_disable),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.danger,
+                    )
+                }
             }
 
             Box(

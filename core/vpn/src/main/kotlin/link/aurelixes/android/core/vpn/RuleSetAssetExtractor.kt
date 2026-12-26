@@ -13,7 +13,18 @@ object RuleSetAssetExtractor {
         "geoip-cn" to "rulesets/geoip-cn.srs",
     )
 
+    @Volatile
+    private var cachedPaths: Map<String, String>? = null
+
     fun ensureExtracted(context: Context): Map<String, String> {
+        cachedPaths?.let { cached ->
+            if (
+                cached.size == bundledRuleSets.size &&
+                cached.values.all { path -> File(path).let { it.exists() && it.length() > 0L } }
+            ) {
+                return cached
+            }
+        }
         val targetDir = File(context.filesDir, "rulesets").apply { mkdirs() }
         val resolved = LinkedHashMap<String, String>()
         for ((tag, assetPath) in bundledRuleSets) {
@@ -30,6 +41,9 @@ object RuleSetAssetExtractor {
             if (copied) {
                 resolved[tag] = outFile.absolutePath
             }
+        }
+        if (resolved.size == bundledRuleSets.size) {
+            cachedPaths = resolved
         }
         return resolved
     }

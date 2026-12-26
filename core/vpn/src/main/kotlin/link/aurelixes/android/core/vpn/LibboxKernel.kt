@@ -29,6 +29,8 @@ data class DefaultNetworkSnapshot(
 interface VpnTunHost {
     val hostPackageName: String
     val bypassPackages: Set<String>
+    val isVerboseLoggingEnabled: Boolean
+        get() = false
     fun hasVpnPermission(): Boolean
     fun createVpnBuilder(): VpnService.Builder
     fun protectSocket(fd: Int): Boolean

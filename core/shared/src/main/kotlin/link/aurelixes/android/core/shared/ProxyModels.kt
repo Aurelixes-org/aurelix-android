@@ -9,6 +9,8 @@ data class ProxyNode(
     val regionCode: String,
     val protocol: String,
     val latencyMs: Int? = null,
+    val server: String? = null,
+    val serverPort: Int? = null,
 ) {
     val displayName: String
         get() = ProxyRegionFlag.displayName(name)

@@ -111,6 +111,7 @@
     <string name="diagnostics_copy">Copy</string>
     <string name="diagnostics_copy_all">Copy All Logs</string>
     <string name="diagnostics_clear">Clear</string>
+    <string name="diagnostics_disable">Disable Debug</string>
 
     <!-- In-app updater -->
     <string name="update_banner_title">Update available: v%1$s</string>
