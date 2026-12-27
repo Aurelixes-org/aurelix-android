@@ -95,6 +95,7 @@ class AurelixTileService : TileService() {
                 cacheFilePath = cacheDb,
                 localRuleSetPaths = localRuleSets,
             ),
+            customRules = container.customRuleManager.rules.value,
         ).getOrNull()
 
         if (builtConfig == null) {

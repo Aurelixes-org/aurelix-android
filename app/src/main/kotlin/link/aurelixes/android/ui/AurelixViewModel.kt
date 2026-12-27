@@ -19,6 +19,7 @@ import link.aurelixes.android.core.service.AppUpdater
 import link.aurelixes.android.core.service.AuthSessionManager
 import link.aurelixes.android.core.service.AuthSessionState
 import link.aurelixes.android.core.service.AvailableUpdate
+import link.aurelixes.android.core.service.CustomRuleManager
 import link.aurelixes.android.core.service.EncryptedTokenStore
 import link.aurelixes.android.core.service.ProfileManager
 import link.aurelixes.android.core.service.ProfileRefreshOutcome
@@ -29,6 +30,9 @@ import link.aurelixes.android.core.shared.AppLanguage
 import link.aurelixes.android.core.shared.AppNotice
 import link.aurelixes.android.core.shared.AppThemeMode
 import link.aurelixes.android.core.shared.ClientDeviceInfo
+import link.aurelixes.android.core.shared.CustomRule
+import link.aurelixes.android.core.shared.CustomRuleAction
+import link.aurelixes.android.core.shared.CustomRuleMatchType
 import link.aurelixes.android.core.shared.RoutingMode
 import link.aurelixes.android.core.shared.SubscriptionProfile
 import link.aurelixes.android.core.shared.VpnConnectionState
@@ -50,6 +54,7 @@ data class AurelixUiState(
     val devices: List<ClientDeviceInfo> = emptyList(),
     val isLoadingDevices: Boolean = false,
     val bypassPackages: Set<String> = emptySet(),
+    val customRules: List<CustomRule> = emptyList(),
     val availableUpdate: AvailableUpdate? = null,
     val isCheckingUpdate: Boolean = false,
     val downloadProgress: Float? = null,
@@ -63,6 +68,7 @@ data class AurelixUiState(
 class AurelixViewModel(
     private val authSessionManager: AuthSessionManager,
     private val profileManager: ProfileManager,
+    private val customRuleManager: CustomRuleManager,
     private val vpnController: VpnController,
     private val latencyProber: NodeLatencyProber,
     private val tokenStore: EncryptedTokenStore,
@@ -108,8 +114,8 @@ class AurelixViewModel(
             devices,
             isLoadingDevices,
             bypassPackages,
-            availableUpdate,
-        ) { devList, devLoading, bypass, update -> Quad(devList, devLoading, bypass, update) },
+            combine(availableUpdate, customRuleManager.rules) { update, rules -> update to rules },
+        ) { devList, devLoading, bypass, updateAndRules -> Quad(devList, devLoading, bypass, updateAndRules) },
         combine(
             isCheckingUpdate,
             downloadProgress,
@@ -145,7 +151,8 @@ class AurelixViewModel(
             devices = m3.first,
             isLoadingDevices = m3.second,
             bypassPackages = m3.third,
-            availableUpdate = m3.fourth,
+            customRules = m3.fourth.second,
+            availableUpdate = m3.fourth.first,
             isCheckingUpdate = prefs.first,
             downloadProgress = prefs.second,
             language = prefs.third,
@@ -161,6 +168,7 @@ class AurelixViewModel(
             authState = authSessionManager.state.value,
             isKernelBundled = isKernelBundled,
             bypassPackages = bypassPackages.value,
+            customRules = customRuleManager.rules.value,
             language = language.value,
             themeMode = themeMode.value,
             isDiagnosticLoggingEnabled = isDiagnosticLoggingEnabled.value,
@@ -214,6 +222,8 @@ class AurelixViewModel(
             AppNotice.DeviceRemoved,
             AppNotice.UpdateUpToDate,
             AppNotice.ConnectRequiredForLatencyTest,
+            is AppNotice.CustomRuleApplied,
+            AppNotice.CustomRulesCleared,
             -> true
             else -> false
         }
@@ -341,6 +351,7 @@ class AurelixViewModel(
                     rawConfigJson = currentProfile.rawSingBoxConfigJson,
                     selectedNodeId = targetNodeId,
                     bypassPackages = bypassPackages.value,
+                    customRules = customRuleManager.rules.value,
                 )
             } finally {
                 isPreparingConnect.value = false
@@ -476,6 +487,60 @@ class AurelixViewModel(
         tokenStore.saveBypassPackages(updated)
         viewModelScope.launch {
             vpnController.setBypassPackages(updated)
+        }
+    }
+
+    fun addCustomRule(
+        matchType: CustomRuleMatchType,
+        value: String,
+        action: CustomRuleAction,
+    ) {
+        val updated = customRuleManager.upsert(
+            matchType = matchType,
+            value = value,
+            action = action,
+        )
+        vpnController.appendDiagnosticLog("RULES", "upsert ${matchType.wireLabel}:$value -> $action total=${updated.size}")
+        showNotice(AppNotice.CustomRuleApplied(value = value, action = action))
+        viewModelScope.launch {
+            vpnController.setCustomRules(updated)
+        }
+    }
+
+    fun toggleCustomRule(ruleId: String) {
+        val updated = customRuleManager.toggleEnabled(ruleId)
+        vpnController.appendDiagnosticLog("RULES", "toggle id=$ruleId enabled=${updated.count { it.isEnabled }}/${updated.size}")
+        viewModelScope.launch {
+            vpnController.setCustomRules(updated)
+        }
+    }
+
+    fun updateCustomRuleAction(ruleId: String, action: CustomRuleAction) {
+        val updated = customRuleManager.updateAction(ruleId, action)
+        val rule = updated.firstOrNull { it.id == ruleId }
+        vpnController.appendDiagnosticLog("RULES", "updateAction id=$ruleId -> $action")
+        if (rule != null) {
+            showNotice(AppNotice.CustomRuleApplied(value = rule.value, action = action))
+        }
+        viewModelScope.launch {
+            vpnController.setCustomRules(updated)
+        }
+    }
+
+    fun deleteCustomRule(ruleId: String) {
+        val updated = customRuleManager.delete(ruleId)
+        vpnController.appendDiagnosticLog("RULES", "delete id=$ruleId remaining=${updated.size}")
+        viewModelScope.launch {
+            vpnController.setCustomRules(updated)
+        }
+    }
+
+    fun clearCustomRules() {
+        val updated = customRuleManager.clearAll()
+        vpnController.appendDiagnosticLog("RULES", "clearAll")
+        showNotice(AppNotice.CustomRulesCleared)
+        viewModelScope.launch {
+            vpnController.setCustomRules(updated)
         }
     }
 
@@ -668,6 +733,7 @@ class AurelixViewModel(
                     return AurelixViewModel(
                         authSessionManager = container.authSessionManager,
                         profileManager = container.profileManager,
+                        customRuleManager = container.customRuleManager,
                         vpnController = container.vpnController,
                         latencyProber = container.latencyProber,
                         tokenStore = container.tokenStore,

@@ -16,6 +16,7 @@
     <!-- Bottom navigation -->
     <string name="nav_connect">Connect</string>
     <string name="nav_nodes">Nodes</string>
+    <string name="nav_rules">Rules</string>
     <string name="nav_me">Me</string>
 
     <!-- Dashboard -->
@@ -62,6 +63,36 @@
     <string name="nodes_refresh">Refresh</string>
     <string name="nodes_latency_ms">%1$d ms</string>
     <string name="nodes_latency_unknown">-- ms</string>
+
+    <!-- Quick Rules -->
+    <string name="rules_title">Quick Rules</string>
+    <string name="rules_subtitle">Custom domain &amp; IP routing overrides</string>
+    <string name="rules_input_placeholder">Domain, URL, IP or CIDR (e.g. example.com, 1.1.1.1/24)</string>
+    <string name="rules_mode_auto">Auto</string>
+    <string name="rules_mode_domain_suffix">Suffix</string>
+    <string name="rules_mode_domain">Exact</string>
+    <string name="rules_mode_domain_keyword">Keyword</string>
+    <string name="rules_mode_ip_cidr">IP / CIDR</string>
+    <string name="rules_action_direct">Direct</string>
+    <string name="rules_action_proxy">Proxy</string>
+    <string name="rules_action_reject">Reject</string>
+    <string name="rules_add_cta">Add Rule</string>
+    <string name="rules_preview_format">%1$s · %2$s → %3$s</string>
+    <string name="rules_search_hint">Filter by domain, IP, type, or action…</string>
+    <string name="rules_count_summary">%1$d enabled / %2$d total</string>
+    <string name="rules_clear_all">Clear All</string>
+    <string name="rules_clear_confirm_title">Clear all custom rules?</string>
+    <string name="rules_clear_confirm_message">This will remove all %1$d custom rules and immediately reload routing if connected.</string>
+    <string name="rules_clear_confirm_cta">Clear</string>
+    <string name="rules_delete_cd">Delete rule</string>
+    <string name="rules_empty_title">No custom rules yet</string>
+    <string name="rules_empty_subtitle">Add a domain, URL, or IP above to route it directly, via proxy, or block it. Custom rules survive subscription refreshes.</string>
+    <string name="rules_search_empty">No rules match your filter.</string>
+    <string name="rules_error_empty">Enter a domain, URL, IP, or CIDR.</string>
+    <string name="rules_error_forbidden_chars">Input cannot contain spaces, commas, or quotes.</string>
+    <string name="rules_error_invalid_domain">Enter a valid domain (e.g. example.com).</string>
+    <string name="rules_error_invalid_ip_cidr">Enter a valid IPv4/IPv6 address or CIDR.</string>
+    <string name="rules_error_invalid_keyword">Enter a valid domain keyword.</string>
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>
@@ -155,4 +186,6 @@
     <string name="notice_update_up_to_date">You are already on the latest version.</string>
     <string name="notice_update_checksum_mismatch">Downloaded APK failed SHA-256 verification and was deleted.</string>
     <string name="notice_update_failed">Failed to check or download update.</string>
+    <string name="notice_custom_rule_applied">Rule applied: %1$s → %2$s</string>
+    <string name="notice_custom_rules_cleared">All custom rules cleared.</string>
 </resources>

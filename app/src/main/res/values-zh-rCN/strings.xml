@@ -16,6 +16,7 @@
     <!-- Bottom navigation -->
     <string name="nav_connect">连接</string>
     <string name="nav_nodes">节点</string>
+    <string name="nav_rules">规则</string>
     <string name="nav_me">我的</string>
 
     <!-- Dashboard -->
@@ -62,6 +63,36 @@
     <string name="nodes_refresh">刷新订阅</string>
     <string name="nodes_latency_ms">%1$d ms</string>
     <string name="nodes_latency_unknown">-- ms</string>
+
+    <!-- Quick Rules -->
+    <string name="rules_title">快捷规则</string>
+    <string name="rules_subtitle">自定义域名与 IP 分流规则，不受订阅更新覆盖</string>
+    <string name="rules_input_placeholder">输入域名、网址、IP 或 CIDR（如 example.com）</string>
+    <string name="rules_mode_auto">自动识别</string>
+    <string name="rules_mode_domain_suffix">域名后缀</string>
+    <string name="rules_mode_domain">精确域名</string>
+    <string name="rules_mode_domain_keyword">关键词</string>
+    <string name="rules_mode_ip_cidr">IP / CIDR</string>
+    <string name="rules_action_direct">直连</string>
+    <string name="rules_action_proxy">代理</string>
+    <string name="rules_action_reject">拦截</string>
+    <string name="rules_add_cta">添加规则</string>
+    <string name="rules_preview_format">%1$s · %2$s → %3$s</string>
+    <string name="rules_search_hint">搜索域名、IP、类型或动作…</string>
+    <string name="rules_count_summary">已启用 %1$d / 共 %2$d 条</string>
+    <string name="rules_clear_all">清空</string>
+    <string name="rules_clear_confirm_title">清空全部自定义规则？</string>
+    <string name="rules_clear_confirm_message">将删除全部 %1$d 条自定义规则；若当前已连接 VPN，分流配置会立即生效。</string>
+    <string name="rules_clear_confirm_cta">确认清空</string>
+    <string name="rules_delete_cd">删除规则</string>
+    <string name="rules_empty_title">暂无自定义规则</string>
+    <string name="rules_empty_subtitle">在上方粘贴域名、网址或 IP，即可快速设为直连、代理或拦截，刷新订阅不会覆盖。</string>
+    <string name="rules_search_empty">未找到匹配的规则</string>
+    <string name="rules_error_empty">请输入域名、网址、IP 或 CIDR</string>
+    <string name="rules_error_forbidden_chars">不能包含空格、逗号或引号</string>
+    <string name="rules_error_invalid_domain">请输入合法的域名（如 example.com）</string>
+    <string name="rules_error_invalid_ip_cidr">请输入合法的 IPv4/IPv6 地址或 CIDR</string>
+    <string name="rules_error_invalid_keyword">请输入合法的域名关键词</string>
 
     <!-- Settings -->
     <string name="settings_title">设置</string>
@@ -155,4 +186,6 @@
     <string name="notice_update_up_to_date">当前已是最新版本</string>
     <string name="notice_update_checksum_mismatch">安装包 SHA-256 校验失败，已自动删除</string>
     <string name="notice_update_failed">检查或下载更新失败，请稍后重试</string>
+    <string name="notice_custom_rule_applied">已应用规则：%1$s → %2$s</string>
+    <string name="notice_custom_rules_cleared">已清空全部自定义规则</string>
 </resources>

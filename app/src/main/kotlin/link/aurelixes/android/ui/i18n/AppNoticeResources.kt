@@ -6,6 +6,9 @@ import link.aurelixes.android.R
 import link.aurelixes.android.core.shared.AppLanguage
 import link.aurelixes.android.core.shared.AppNotice
 import link.aurelixes.android.core.shared.AppThemeMode
+import link.aurelixes.android.core.shared.CustomRuleAction
+import link.aurelixes.android.core.shared.CustomRuleMatchMode
+import link.aurelixes.android.core.shared.CustomRuleParseError
 import link.aurelixes.android.core.shared.RoutingMode
 import link.aurelixes.android.core.shared.VpnConnectionState
 
@@ -59,6 +62,37 @@ fun AppNotice.localizedMessage(): String = when (this) {
     AppNotice.UpdateUpToDate -> stringResource(R.string.notice_update_up_to_date)
     AppNotice.UpdateChecksumMismatch -> stringResource(R.string.notice_update_checksum_mismatch)
     AppNotice.UpdateFailed -> stringResource(R.string.notice_update_failed)
+    is AppNotice.CustomRuleApplied -> stringResource(
+        R.string.notice_custom_rule_applied,
+        value,
+        action.localizedLabel(),
+    )
+    AppNotice.CustomRulesCleared -> stringResource(R.string.notice_custom_rules_cleared)
+}
+
+@Composable
+fun CustomRuleAction.localizedLabel(): String = when (this) {
+    CustomRuleAction.DIRECT -> stringResource(R.string.rules_action_direct)
+    CustomRuleAction.PROXY -> stringResource(R.string.rules_action_proxy)
+    CustomRuleAction.REJECT -> stringResource(R.string.rules_action_reject)
+}
+
+@Composable
+fun CustomRuleMatchMode.localizedLabel(): String = when (this) {
+    CustomRuleMatchMode.AUTO -> stringResource(R.string.rules_mode_auto)
+    CustomRuleMatchMode.DOMAIN_SUFFIX -> stringResource(R.string.rules_mode_domain_suffix)
+    CustomRuleMatchMode.DOMAIN -> stringResource(R.string.rules_mode_domain)
+    CustomRuleMatchMode.DOMAIN_KEYWORD -> stringResource(R.string.rules_mode_domain_keyword)
+    CustomRuleMatchMode.IP_CIDR -> stringResource(R.string.rules_mode_ip_cidr)
+}
+
+@Composable
+fun CustomRuleParseError.localizedMessage(): String = when (this) {
+    CustomRuleParseError.EMPTY -> stringResource(R.string.rules_error_empty)
+    CustomRuleParseError.FORBIDDEN_CHARACTERS -> stringResource(R.string.rules_error_forbidden_chars)
+    CustomRuleParseError.INVALID_DOMAIN -> stringResource(R.string.rules_error_invalid_domain)
+    CustomRuleParseError.INVALID_IP_OR_CIDR -> stringResource(R.string.rules_error_invalid_ip_cidr)
+    CustomRuleParseError.INVALID_KEYWORD -> stringResource(R.string.rules_error_invalid_keyword)
 }
 
 @Composable

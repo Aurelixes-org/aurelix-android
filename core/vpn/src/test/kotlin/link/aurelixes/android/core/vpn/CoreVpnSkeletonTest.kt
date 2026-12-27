@@ -7,6 +7,9 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import link.aurelixes.android.core.shared.AppNotice
+import link.aurelixes.android.core.shared.CustomRule
+import link.aurelixes.android.core.shared.CustomRuleAction
+import link.aurelixes.android.core.shared.CustomRuleMatchType
 import link.aurelixes.android.core.shared.ProxyNode
 import link.aurelixes.android.core.shared.RoutingMode
 import link.aurelixes.android.core.shared.VpnConnectionState
@@ -310,5 +313,161 @@ class CoreVpnSkeletonTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun configBuilderInjectsCustomRulesAfterLeadingControlRulesAndResolvesOutbounds() {
+        val builder = SingBoxConfigBuilder()
+        val configWithControlRules = """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "MyDirect" },
+                { "type": "selector", "tag": "MyProxy", "outbounds": ["jp-1", "MyDirect"] }
+              ],
+              "route": {
+                "final": "MyProxy",
+                "rules": [
+                  { "action": "sniff" },
+                  { "protocol": ["dns"], "action": "hijack-dns" },
+                  { "clash_mode": "global", "outbound": "MyProxy" },
+                  { "clash_mode": "direct", "outbound": "MyDirect" },
+                  { "ip_is_private": true, "outbound": "MyDirect" },
+                  { "rule_set": ["geosite-cn"], "outbound": "MyDirect" }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val customRules = listOf(
+            CustomRule(
+                id = "r1",
+                matchType = CustomRuleMatchType.DOMAIN_SUFFIX,
+                value = "example.com",
+                action = CustomRuleAction.DIRECT,
+                isEnabled = true,
+            ),
+            CustomRule(
+                id = "r2",
+                matchType = CustomRuleMatchType.DOMAIN,
+                value = "api.openai.com",
+                action = CustomRuleAction.PROXY,
+                isEnabled = true,
+            ),
+            CustomRule(
+                id = "r3",
+                matchType = CustomRuleMatchType.DOMAIN_KEYWORD,
+                value = "tracker",
+                action = CustomRuleAction.REJECT,
+                isEnabled = true,
+            ),
+            CustomRule(
+                id = "r4",
+                matchType = CustomRuleMatchType.IP_CIDR6,
+                value = "2001:db8::/32",
+                action = CustomRuleAction.DIRECT,
+                isEnabled = true,
+            ),
+            CustomRule(
+                id = "r5",
+                matchType = CustomRuleMatchType.IP_CIDR,
+                value = "1.2.3.4/32",
+                action = CustomRuleAction.REJECT,
+                isEnabled = false,
+            ),
+        )
+
+        val builtJson = builder.build(
+            rawConfigJson = configWithControlRules,
+            routingMode = RoutingMode.RULE,
+            customRules = customRules,
+        ).getOrThrow()
+
+        val rules = Json.parseToJsonElement(builtJson).jsonObject["route"]!!.jsonObject["rules"]!!.jsonArray
+        // 4 leading control rules + 4 enabled custom rules + 2 subscription rules = 10
+        assertEquals(10, rules.size)
+        // Leading control rules stay at indices 0..3
+        assertEquals("sniff", rules[0].jsonObject["action"]!!.jsonPrimitive.content)
+        assertEquals("hijack-dns", rules[1].jsonObject["action"]!!.jsonPrimitive.content)
+        assertEquals("global", rules[2].jsonObject["clash_mode"]!!.jsonPrimitive.content)
+        assertEquals("direct", rules[3].jsonObject["clash_mode"]!!.jsonPrimitive.content)
+
+        // Custom rules injected at indices 4..7 with dynamically resolved outbound tags & reject action
+        assertEquals("example.com", rules[4].jsonObject["domain_suffix"]!!.jsonArray[0].jsonPrimitive.content)
+        assertEquals("MyDirect", rules[4].jsonObject["outbound"]!!.jsonPrimitive.content)
+
+        assertEquals("api.openai.com", rules[5].jsonObject["domain"]!!.jsonArray[0].jsonPrimitive.content)
+        assertEquals("MyProxy", rules[5].jsonObject["outbound"]!!.jsonPrimitive.content)
+
+        assertEquals("tracker", rules[6].jsonObject["domain_keyword"]!!.jsonArray[0].jsonPrimitive.content)
+        assertEquals("reject", rules[6].jsonObject["action"]!!.jsonPrimitive.content)
+        assertEquals(null, rules[6].jsonObject["outbound"])
+
+        assertEquals("2001:db8::/32", rules[7].jsonObject["ip_cidr"]!!.jsonArray[0].jsonPrimitive.content)
+        assertEquals("MyDirect", rules[7].jsonObject["outbound"]!!.jsonPrimitive.content)
+
+        // Subscription rules follow at indices 8..9
+        assertTrue(rules[8].jsonObject["ip_is_private"]!!.jsonPrimitive.boolean)
+        assertEquals("geosite-cn", rules[9].jsonObject["rule_set"]!!.jsonArray[0].jsonPrimitive.content)
+    }
+
+    @Test
+    fun configBuilderCreatesRouteRulesWhenMissingAndInjectsCustomRules() {
+        val builder = SingBoxConfigBuilder()
+        val minimalConfig = """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "DIRECT" },
+                { "type": "selector", "tag": "PROXY", "outbounds": ["DIRECT"] }
+              ]
+            }
+        """.trimIndent()
+
+        val builtJson = builder.build(
+            rawConfigJson = minimalConfig,
+            routingMode = RoutingMode.RULE,
+            customRules = listOf(
+                CustomRule(
+                    id = "r1",
+                    matchType = CustomRuleMatchType.IP_CIDR,
+                    value = "8.8.8.8/32",
+                    action = CustomRuleAction.PROXY,
+                ),
+            ),
+        ).getOrThrow()
+
+        val rules = Json.parseToJsonElement(builtJson).jsonObject["route"]!!.jsonObject["rules"]!!.jsonArray
+        assertEquals(3, rules.size)
+        assertEquals("sniff", rules[0].jsonObject["action"]!!.jsonPrimitive.content)
+        assertEquals("hijack-dns", rules[1].jsonObject["action"]!!.jsonPrimitive.content)
+        assertEquals("8.8.8.8/32", rules[2].jsonObject["ip_cidr"]!!.jsonArray[0].jsonPrimitive.content)
+        assertEquals("PROXY", rules[2].jsonObject["outbound"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun stubVpnControllerReloadsConfigWhenCustomRulesChange() = runTest {
+        val bridge = StubLibboxBridge(isBinaryAvailable = false)
+        val controller = StubVpnController(
+            libboxBridge = bridge,
+            clockEpochMs = { 1_700_000_000_000L },
+        )
+
+        controller.connect(rawConfigJson = sampleConfig, selectedNodeId = "jp-1")
+        val initialJson = bridge.lastStartedConfigJson!!
+        assertFalse(initialJson.contains("custom-test.example"))
+
+        controller.setCustomRules(
+            listOf(
+                CustomRule(
+                    id = "r1",
+                    matchType = CustomRuleMatchType.DOMAIN_SUFFIX,
+                    value = "custom-test.example",
+                    action = CustomRuleAction.REJECT,
+                ),
+            ),
+        )
+
+        val reloadedJson = bridge.lastStartedConfigJson!!
+        assertTrue(reloadedJson.contains("custom-test.example"))
+        assertTrue(controller.connectionState.value is VpnConnectionState.Connected)
     }
 }

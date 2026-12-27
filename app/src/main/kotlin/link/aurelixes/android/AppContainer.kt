@@ -4,10 +4,14 @@ import android.content.Context
 import link.aurelixes.android.core.service.AppUpdater
 import link.aurelixes.android.core.service.AurelixApi
 import link.aurelixes.android.core.service.AuthSessionManager
+import link.aurelixes.android.core.service.CustomRuleManager
+import link.aurelixes.android.core.service.CustomRuleStore
 import link.aurelixes.android.core.service.EncryptedTokenStore
 import link.aurelixes.android.core.service.FakeDevAurelixApi
+import link.aurelixes.android.core.service.FileCustomRuleStore
 import link.aurelixes.android.core.service.FileProfileCacheStore
 import link.aurelixes.android.core.service.HwidProvider
+import link.aurelixes.android.core.service.InMemoryCustomRuleStore
 import link.aurelixes.android.core.service.InMemoryProfileCacheStore
 import link.aurelixes.android.core.service.InMemoryTokenStore
 import link.aurelixes.android.core.service.LiveAurelixApi
@@ -32,6 +36,7 @@ class AppContainer(
     val api: AurelixApi = FakeDevAurelixApi(),
     val tokenStore: EncryptedTokenStore = InMemoryTokenStore(),
     val profileCacheStore: ProfileCacheStore = InMemoryProfileCacheStore(),
+    val customRuleStore: CustomRuleStore = InMemoryCustomRuleStore(),
     val hwidProvider: HwidProvider = Sha256HwidProvider(
         tokenStore = tokenStore,
         appVersion = BuildConfig.VERSION_NAME,
@@ -57,11 +62,16 @@ class AppContainer(
         cacheStore = profileCacheStore,
     )
 
+    val customRuleManager: CustomRuleManager = CustomRuleManager(
+        store = customRuleStore,
+    )
+
     companion object {
         fun createLive(context: Context): AppContainer {
             val appContext = context.applicationContext
             val tokenStore = TinkEncryptedTokenStore(appContext)
             val cacheStore = FileProfileCacheStore(appContext.filesDir)
+            val customRuleStore = FileCustomRuleStore(appContext.filesDir)
             val hwidProvider = Sha256HwidProvider(
                 tokenStore = tokenStore,
                 appVersion = BuildConfig.VERSION_NAME,
@@ -88,6 +98,7 @@ class AppContainer(
                 api = liveApi,
                 tokenStore = tokenStore,
                 profileCacheStore = cacheStore,
+                customRuleStore = customRuleStore,
                 hwidProvider = hwidProvider,
                 configBuilder = configBuilder,
                 vpnController = vpnController,

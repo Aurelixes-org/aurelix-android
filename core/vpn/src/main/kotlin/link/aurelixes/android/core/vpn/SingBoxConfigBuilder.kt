@@ -2,13 +2,18 @@ package link.aurelixes.android.core.vpn
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import link.aurelixes.android.core.shared.CustomRule
+import link.aurelixes.android.core.shared.CustomRuleAction
+import link.aurelixes.android.core.shared.CustomRuleMatchType
 import link.aurelixes.android.core.shared.RoutingMode
 import java.net.URI
 
@@ -40,10 +45,21 @@ class SingBoxConfigBuilder(
         proxyOutboundTag: String = DEFAULT_PROXY_TAG,
         directOutboundTag: String = DEFAULT_DIRECT_TAG,
         localOptions: SingBoxLocalOptions = SingBoxLocalOptions(),
+        customRules: List<CustomRule> = emptyList(),
     ): Result<String> = runCatching {
         require(rawConfigJson.isNotBlank()) { "sing-box config JSON is blank" }
         val rootElement = json.parseToJsonElement(rawConfigJson)
         val rootObject = rootElement.jsonObject
+        val rawOutbounds = rootObject["outbounds"]?.jsonArray
+        val rawRoute = rootObject["route"]?.jsonObject
+
+        val resolvedDirectTag = resolveDirectOutboundTag(rawOutbounds, directOutboundTag)
+        val resolvedProxyTag = resolveProxyOutboundTag(
+            rawOutbounds = rawOutbounds,
+            rawRoute = rawRoute,
+            directTag = resolvedDirectTag,
+            fallbackProxyTag = proxyOutboundTag,
+        )
 
         val updatedInbounds = buildTunInbounds(
             existingInbounds = rootObject["inbounds"]?.jsonArray,
@@ -53,21 +69,22 @@ class SingBoxConfigBuilder(
         val updatedDns = buildDnsObject(
             existingDns = rootObject["dns"]?.jsonObject,
             routingMode = routingMode,
-            proxyOutboundTag = proxyOutboundTag,
-            directOutboundTag = directOutboundTag,
+            proxyOutboundTag = resolvedProxyTag,
+            directOutboundTag = resolvedDirectTag,
         )
 
         val updatedRoute = buildRouteObject(
-            existingRoute = rootObject["route"]?.jsonObject,
+            existingRoute = rawRoute,
             routingMode = routingMode,
-            proxyOutboundTag = proxyOutboundTag,
-            directOutboundTag = directOutboundTag,
+            proxyOutboundTag = resolvedProxyTag,
+            directOutboundTag = resolvedDirectTag,
             localRuleSetPaths = localOptions.localRuleSetPaths,
+            customRules = customRules,
         )
 
         val updatedOutbounds = normalizeOutbounds(
-            existingOutbounds = rootObject["outbounds"]?.jsonArray,
-            proxyOutboundTag = proxyOutboundTag,
+            existingOutbounds = rawOutbounds,
+            proxyOutboundTag = resolvedProxyTag,
             selectedNodeId = selectedNodeId,
         )
 
@@ -317,6 +334,7 @@ class SingBoxConfigBuilder(
         proxyOutboundTag: String,
         directOutboundTag: String,
         localRuleSetPaths: Map<String, String>,
+        customRules: List<CustomRule>,
     ): JsonObject = buildJsonObject {
         existingRoute?.forEach { (key, value) ->
             when (key) {
@@ -347,7 +365,13 @@ class SingBoxConfigBuilder(
                 val normalizedRules = (existingRoute?.get("rules") as? JsonArray)
                     ?.let(::normalizeRouteRules)
                     ?: baseSystemRules
-                put("rules", normalizedRules)
+                val withCustomRules = injectCustomRules(
+                    baseRules = normalizedRules,
+                    customRules = customRules,
+                    proxyOutboundTag = proxyOutboundTag,
+                    directOutboundTag = directOutboundTag,
+                )
+                put("rules", withCustomRules)
             }
             RoutingMode.GLOBAL -> {
                 put("final", JsonPrimitive(proxyOutboundTag))
@@ -401,6 +425,137 @@ class SingBoxConfigBuilder(
             }
         }
         return JsonArray(transformed)
+    }
+
+    private fun resolveDirectOutboundTag(
+        rawOutbounds: JsonArray?,
+        fallbackDirectTag: String,
+    ): String {
+        val directObj = rawOutbounds
+            ?.mapNotNull { it as? JsonObject }
+            ?.firstOrNull { it["type"]?.jsonPrimitive?.contentOrNull.equals("direct", ignoreCase = true) }
+        return directObj?.get("tag")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+            ?: fallbackDirectTag
+    }
+
+    private fun resolveProxyOutboundTag(
+        rawOutbounds: JsonArray?,
+        rawRoute: JsonObject?,
+        directTag: String,
+        fallbackProxyTag: String,
+    ): String {
+        val routeFinal = rawRoute?.get("final")?.jsonPrimitive?.contentOrNull?.trim()
+        if (
+            !routeFinal.isNullOrBlank() &&
+            !routeFinal.equals(directTag, ignoreCase = true) &&
+            !routeFinal.equals("direct", ignoreCase = true) &&
+            !routeFinal.equals("block", ignoreCase = true) &&
+            !routeFinal.equals("reject", ignoreCase = true)
+        ) {
+            return routeFinal
+        }
+
+        val outboundObjects = rawOutbounds?.mapNotNull { it as? JsonObject }.orEmpty()
+        val namedProxy = outboundObjects
+            .firstOrNull { it["tag"]?.jsonPrimitive?.contentOrNull.equals("proxy", ignoreCase = true) }
+            ?.get("tag")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+        if (namedProxy != null) return namedProxy
+
+        val firstSelector = outboundObjects
+            .firstOrNull { it["type"]?.jsonPrimitive?.contentOrNull.equals("selector", ignoreCase = true) }
+            ?.get("tag")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+        if (firstSelector != null) return firstSelector
+
+        return fallbackProxyTag
+    }
+
+    /**
+     * Injects enabled user [CustomRule]s after leading control rules (`sniff`, `hijack-dns`,
+     * `protocol: dns`, `clash_mode`) and before ordinary subscription routing rules.
+     */
+    private fun injectCustomRules(
+        baseRules: JsonArray,
+        customRules: List<CustomRule>,
+        proxyOutboundTag: String,
+        directOutboundTag: String,
+    ): JsonArray {
+        val enabled = customRules.filter { it.isEnabled }
+        if (enabled.isEmpty()) return baseRules
+
+        val customJsonRules = enabled.map { rule ->
+            buildSingBoxRule(
+                rule = rule,
+                proxyOutboundTag = proxyOutboundTag,
+                directOutboundTag = directOutboundTag,
+            )
+        }
+
+        var insertIndex = 0
+        while (insertIndex < baseRules.size) {
+            val obj = baseRules[insertIndex] as? JsonObject ?: break
+            if (!isLeadingControlRule(obj)) break
+            insertIndex++
+        }
+
+        val merged = ArrayList<JsonElement>(baseRules.size + customJsonRules.size)
+        for (i in 0 until insertIndex) {
+            merged.add(baseRules[i])
+        }
+        merged.addAll(customJsonRules)
+        for (i in insertIndex until baseRules.size) {
+            merged.add(baseRules[i])
+        }
+        return JsonArray(merged)
+    }
+
+    private fun isLeadingControlRule(ruleObj: JsonObject): Boolean {
+        val action = (ruleObj["action"] as? JsonPrimitive)?.contentOrNull
+        if (action == "sniff" || action == "hijack-dns") return true
+
+        if (ruleObj.containsKey("clash_mode")) return true
+
+        val protocol = ruleObj["protocol"]
+        if (protocol is JsonPrimitive && protocol.contentOrNull.equals("dns", ignoreCase = true)) {
+            return true
+        }
+        if (protocol is JsonArray) {
+            val hasDns = protocol.any {
+                (it as? JsonPrimitive)?.contentOrNull.equals("dns", ignoreCase = true)
+            }
+            if (hasDns) return true
+        }
+        return false
+    }
+
+    private fun buildSingBoxRule(
+        rule: CustomRule,
+        proxyOutboundTag: String,
+        directOutboundTag: String,
+    ): JsonObject = buildJsonObject {
+        when (rule.matchType) {
+            CustomRuleMatchType.DOMAIN_SUFFIX -> {
+                put("domain_suffix", buildJsonArray { add(JsonPrimitive(rule.value)) })
+            }
+            CustomRuleMatchType.DOMAIN -> {
+                put("domain", buildJsonArray { add(JsonPrimitive(rule.value)) })
+            }
+            CustomRuleMatchType.DOMAIN_KEYWORD -> {
+                put("domain_keyword", buildJsonArray { add(JsonPrimitive(rule.value)) })
+            }
+            CustomRuleMatchType.IP_CIDR,
+            CustomRuleMatchType.IP_CIDR6,
+            -> {
+                put("ip_cidr", buildJsonArray { add(JsonPrimitive(rule.value)) })
+            }
+        }
+        when (rule.action) {
+            CustomRuleAction.DIRECT -> put("outbound", JsonPrimitive(directOutboundTag))
+            CustomRuleAction.PROXY -> put("outbound", JsonPrimitive(proxyOutboundTag))
+            CustomRuleAction.REJECT -> put("action", JsonPrimitive("reject"))
+        }
     }
 
     private fun rewriteRuleSets(

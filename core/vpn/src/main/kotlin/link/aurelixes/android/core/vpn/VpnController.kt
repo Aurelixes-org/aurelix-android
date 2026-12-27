@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import link.aurelixes.android.core.shared.AppNotice
+import link.aurelixes.android.core.shared.CustomRule
 import link.aurelixes.android.core.shared.RoutingMode
 import link.aurelixes.android.core.shared.VpnConnectionState
 import java.io.File
@@ -43,10 +44,12 @@ interface VpnController {
         rawConfigJson: String,
         selectedNodeId: String?,
         bypassPackages: Set<String> = emptySet(),
+        customRules: List<CustomRule> = emptyList(),
     )
     suspend fun disconnect()
     suspend fun setRoutingMode(mode: RoutingMode)
     suspend fun setBypassPackages(bypassPackages: Set<String>)
+    suspend fun setCustomRules(customRules: List<CustomRule>)
     suspend fun selectNode(nodeId: String)
     suspend fun runUrlTest(groupTag: String = SingBoxConfigBuilder.DEFAULT_PROXY_TAG)
     fun readDiagnosticLogs(): List<String> = emptyList()
@@ -108,6 +111,9 @@ class AndroidVpnController(
     @Volatile
     private var currentBypassPackages: Set<String> = emptySet()
 
+    @Volatile
+    private var currentCustomRules: List<CustomRule> = emptyList()
+
     private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -134,10 +140,12 @@ class AndroidVpnController(
         rawConfigJson: String,
         selectedNodeId: String?,
         bypassPackages: Set<String>,
+        customRules: List<CustomRule>,
     ) {
         lastRawConfigJson = rawConfigJson
         currentSelectedNodeId = selectedNodeId
         currentBypassPackages = bypassPackages
+        currentCustomRules = customRules
         val mode = _routingMode.value
 
         _connectionState.value = VpnConnectionState.Starting
@@ -150,7 +158,7 @@ class AndroidVpnController(
                 val localRuleSets = RuleSetAssetExtractor.ensureExtracted(appContext)
                 diagnosticLogs.append(
                     "VPN",
-                    "connect requested mode=${mode.wireValue} node=${selectedNodeId ?: "AUTO"} bypass=${bypassPackages.size} ruleSets=${localRuleSets.keys}",
+                    "connect requested mode=${mode.wireValue} node=${selectedNodeId ?: "AUTO"} bypass=${bypassPackages.size} customRules=${customRules.count { it.isEnabled }} ruleSets=${localRuleSets.keys}",
                 )
                 val verboseLogs = enableDiagnosticLogs || diagnosticLogs.isVerboseLoggingEnabled
                 val builtConfig = configBuilder.build(
@@ -162,6 +170,7 @@ class AndroidVpnController(
                         localRuleSetPaths = localRuleSets,
                         enableInfoLogs = verboseLogs,
                     ),
+                    customRules = customRules,
                 )
                 builtConfig.map { jsonStr ->
                     val summary = if (verboseLogs) summarizeBuiltConfig(jsonStr) else ""
@@ -224,6 +233,7 @@ class AndroidVpnController(
                 rawConfigJson = rawConfig,
                 selectedNodeId = currentSelectedNodeId,
                 bypassPackages = currentBypassPackages,
+                customRules = currentCustomRules,
             )
         }
     }
@@ -236,6 +246,20 @@ class AndroidVpnController(
                 rawConfigJson = rawConfig,
                 selectedNodeId = currentSelectedNodeId,
                 bypassPackages = bypassPackages,
+                customRules = currentCustomRules,
+            )
+        }
+    }
+
+    override suspend fun setCustomRules(customRules: List<CustomRule>) {
+        currentCustomRules = customRules
+        val rawConfig = lastRawConfigJson
+        if (_connectionState.value.isActive && rawConfig != null) {
+            connect(
+                rawConfigJson = rawConfig,
+                selectedNodeId = currentSelectedNodeId,
+                bypassPackages = currentBypassPackages,
+                customRules = customRules,
             )
         }
     }
@@ -394,20 +418,26 @@ class StubVpnController(
     @Volatile
     private var currentSelectedNodeId: String? = null
 
+    @Volatile
+    private var currentCustomRules: List<CustomRule> = emptyList()
+
     override suspend fun connect(
         rawConfigJson: String,
         selectedNodeId: String?,
         bypassPackages: Set<String>,
+        customRules: List<CustomRule>,
     ) {
         _connectionState.value = VpnConnectionState.Starting
         lastRawConfigJson = rawConfigJson
         currentSelectedNodeId = selectedNodeId
+        currentCustomRules = customRules
 
         val mode = _routingMode.value
         val builtConfig = configBuilder.build(
             rawConfigJson = rawConfigJson,
             routingMode = mode,
             selectedNodeId = selectedNodeId,
+            customRules = customRules,
         )
         val effectiveJson = builtConfig.getOrElse {
             _connectionState.value = VpnConnectionState.Failed(
@@ -442,11 +472,28 @@ class StubVpnController(
         val state = _connectionState.value
         val rawConfig = lastRawConfigJson
         if (state is VpnConnectionState.Connected && rawConfig != null) {
-            connect(rawConfigJson = rawConfig, selectedNodeId = currentSelectedNodeId)
+            connect(
+                rawConfigJson = rawConfig,
+                selectedNodeId = currentSelectedNodeId,
+                customRules = currentCustomRules,
+            )
         }
     }
 
     override suspend fun setBypassPackages(bypassPackages: Set<String>) = Unit
+
+    override suspend fun setCustomRules(customRules: List<CustomRule>) {
+        currentCustomRules = customRules
+        val state = _connectionState.value
+        val rawConfig = lastRawConfigJson
+        if (state is VpnConnectionState.Connected && rawConfig != null) {
+            connect(
+                rawConfigJson = rawConfig,
+                selectedNodeId = currentSelectedNodeId,
+                customRules = customRules,
+            )
+        }
+    }
 
     override suspend fun selectNode(nodeId: String) {
         currentSelectedNodeId = nodeId

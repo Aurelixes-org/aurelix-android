@@ -50,4 +50,11 @@ sealed interface AppNotice {
     data object UpdateUpToDate : AppNotice
     data object UpdateChecksumMismatch : AppNotice
     data object UpdateFailed : AppNotice
+
+    // Quick Rules
+    data class CustomRuleApplied(
+        val value: String,
+        val action: CustomRuleAction,
+    ) : AppNotice
+    data object CustomRulesCleared : AppNotice
 }

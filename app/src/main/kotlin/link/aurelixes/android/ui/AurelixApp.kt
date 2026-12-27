@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.AltRoute
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
@@ -141,12 +142,13 @@ import java.util.Locale
 private object Routes {
     const val DASHBOARD = "dashboard"
     const val NODES = "nodes"
+    const val RULES = "rules"
     const val SETTINGS = "settings"
     const val DEVICES = "devices"
     const val BYPASS = "bypass"
     const val DIAGNOSTICS = "diagnostics"
 
-    val topLevelTabs = setOf(DASHBOARD, NODES, SETTINGS)
+    val topLevelTabs = setOf(DASHBOARD, NODES, RULES, SETTINGS)
 }
 
 @Composable
@@ -245,6 +247,13 @@ fun AurelixApp(
                                                 colors = itemColors,
                                             )
                                             NavigationBarItem(
+                                                selected = currentRoute == Routes.RULES,
+                                                onClick = { navigateToTab(Routes.RULES) },
+                                                icon = { Icon(Icons.AutoMirrored.Filled.AltRoute, contentDescription = null) },
+                                                label = { Text(stringResource(R.string.nav_rules)) },
+                                                colors = itemColors,
+                                            )
+                                            NavigationBarItem(
                                                 selected = currentRoute == Routes.SETTINGS,
                                                 onClick = { navigateToTab(Routes.SETTINGS) },
                                                 icon = { Icon(Icons.Default.Person, contentDescription = null) },
@@ -290,6 +299,18 @@ fun AurelixApp(
                                             viewModel.selectNode(groupId, nodeId)
                                             navigateToTab(Routes.DASHBOARD)
                                         },
+                                    )
+                                }
+                                composable(Routes.RULES) {
+                                    RulesScreen(
+                                        rules = state.customRules,
+                                        activeNotice = state.activeNotice,
+                                        onAddRule = viewModel::addCustomRule,
+                                        onToggleRule = viewModel::toggleCustomRule,
+                                        onUpdateRuleAction = viewModel::updateCustomRuleAction,
+                                        onDeleteRule = viewModel::deleteCustomRule,
+                                        onClearAll = viewModel::clearCustomRules,
+                                        onDismissNotice = viewModel::dismissNotice,
                                     )
                                 }
                                 composable(Routes.SETTINGS) {
@@ -2584,6 +2605,8 @@ private fun NoticeBanner(
         is AppNotice.UpdateAvailable,
         AppNotice.UpdateUpToDate,
         AppNotice.ConnectRequiredForLatencyTest,
+        is AppNotice.CustomRuleApplied,
+        AppNotice.CustomRulesCleared,
         -> true
         else -> false
     }
