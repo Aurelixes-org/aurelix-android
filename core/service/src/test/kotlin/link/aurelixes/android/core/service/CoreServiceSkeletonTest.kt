@@ -373,4 +373,42 @@ class CoreServiceSkeletonTest {
         assertEquals("sg.example.com", nodes[1].server)
         assertEquals(20000, nodes[1].serverPort)
     }
+
+    @Test
+    fun authSessionManagerDeleteDeviceGuardsAgainstNonCurrentDevices() = runTest {
+        val store = InMemoryTokenStore()
+        val now = 1_700_000_000_000L
+        val deletedIds = mutableListOf<String>()
+        val baseApi = FakeDevAurelixApi(clockEpochMs = { now })
+        val fakeApi = object : AurelixApi by baseApi {
+            override suspend fun deleteDevice(accessToken: String, deviceId: String): ServiceResult<Unit> {
+                deletedIds.add(deviceId)
+                return ServiceResult.Success(Unit)
+            }
+        }
+        val hwidProvider = Sha256HwidProvider(store, uuidGenerator = { "dev-uuid" })
+        val authManager = AuthSessionManager(fakeApi, store, hwidProvider, clockEpochMs = { now })
+        assertTrue(authManager.signInWithPassword("alice@aurelixes.link", "secret123") is ServiceResult.Success)
+
+        val otherDevice = link.aurelixes.android.core.shared.ClientDeviceInfo(
+            id = "device-other",
+            membershipId = FakeDevAurelixApi.DEFAULT_MEMBERSHIP_ID,
+            hwid = "b".repeat(64),
+            platform = "macos",
+            deviceName = "MacBook Pro",
+            osVersion = "15.2",
+            arch = "arm64",
+            appVersion = "0.1.11",
+            lastSeenAtIso = "2026-12-30T00:00:00Z",
+            createdAtIso = "2026-12-01T00:00:00Z",
+            isCurrent = false,
+        )
+        val currentDevice = otherDevice.copy(id = "device-current", isCurrent = true)
+
+        assertTrue(authManager.deleteDevice(otherDevice) is ServiceResult.Success)
+        assertTrue(deletedIds.isEmpty())
+
+        assertTrue(authManager.deleteDevice(currentDevice) is ServiceResult.Success)
+        assertEquals(listOf("device-current"), deletedIds)
+    }
 }

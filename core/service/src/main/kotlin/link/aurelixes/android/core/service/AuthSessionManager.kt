@@ -144,6 +144,13 @@ class AuthSessionManager(
             api.bindDevice(token, membershipId, hwidProvider.deviceMetadata())
         }
 
+    suspend fun deleteDevice(device: ClientDeviceInfo): ServiceResult<Unit> {
+        if (!device.isCurrent) {
+            return ServiceResult.Success(Unit)
+        }
+        return deleteDevice(device.id)
+    }
+
     suspend fun deleteDevice(deviceId: String): ServiceResult<Unit> =
         withAuthenticatedToken { token -> api.deleteDevice(token, deviceId) }
 

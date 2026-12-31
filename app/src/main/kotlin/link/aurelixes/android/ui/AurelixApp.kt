@@ -1744,7 +1744,7 @@ private fun SettingsScreen(
                             color = colors.ink,
                         )
                         Text(
-                            text = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                            text = BuildConfig.VERSION_NAME,
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.inkMuted,
                         )
@@ -2211,14 +2211,16 @@ private fun DeviceRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        TextButton(onClick = onUnbind) {
-            Text(
-                text = stringResource(R.string.devices_unbind_cta),
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.danger,
-                maxLines = 1,
-                softWrap = false,
-            )
+        if (device.isCurrent) {
+            TextButton(onClick = onUnbind) {
+                Text(
+                    text = stringResource(R.string.devices_unbind_cta),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.danger,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
     }
 }

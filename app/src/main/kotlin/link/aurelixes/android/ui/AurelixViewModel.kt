@@ -178,7 +178,7 @@ class AurelixViewModel(
     init {
         vpnController.appendDiagnosticLog(
             "APP",
-            "launch v${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE}) api=${Build.VERSION.SDK_INT} abi=${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()} kernelBundled=$isKernelBundled",
+            "launch v${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE}) api=${Build.VERSION.SDK_INT} abi=${Build.SUPPORTED_ABIS?.firstOrNull().orEmpty()} kernelBundled=$isKernelBundled",
         )
         viewModelScope.launch {
             loadStoredRoutingMode()?.let { storedMode ->
@@ -461,12 +461,13 @@ class AurelixViewModel(
     }
 
     fun unbindDevice(deviceId: String) {
-        val removedCurrent = devices.value.firstOrNull { it.id == deviceId }?.isCurrent == true
+        val targetDevice = devices.value.firstOrNull { it.id == deviceId } ?: return
+        if (!targetDevice.isCurrent) return
         viewModelScope.launch {
-            when (val result = authSessionManager.deleteDevice(deviceId)) {
+            when (val result = authSessionManager.deleteDevice(targetDevice)) {
                 is ServiceResult.Success -> {
                     devices.value = devices.value.filterNot { it.id == deviceId }
-                    if (removedCurrent && vpnController.connectionState.value.isActive) {
+                    if (vpnController.connectionState.value.isActive) {
                         vpnController.disconnect()
                     }
                     showNotice(AppNotice.DeviceRemoved)
@@ -550,7 +551,7 @@ class AurelixViewModel(
             try {
                 val result = appUpdater.checkForUpdate(
                     currentVersionCode = BuildConfig.VERSION_CODE,
-                    supportedAbis = Build.SUPPORTED_ABIS.toList(),
+                    supportedAbis = Build.SUPPORTED_ABIS?.toList().orEmpty(),
                 )
                 when (result) {
                     is UpdateCheckResult.UpdateAvailable -> {
