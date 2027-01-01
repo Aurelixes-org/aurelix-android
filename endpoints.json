@@ -1,0 +1,12 @@
+{
+  "apiBaseUrl": "https://portal.aurelixes.com",
+  "portalBaseUrl": "https://portal.aurelixes.com",
+  "registerUrl": "https://portal.aurelixes.com/register",
+  "pricingUrl": "https://portal.aurelixes.com/pricing",
+  "updateManifestUrl": "https://releases.aurelixes.com/android/latest.json",
+  "directDomainSuffixes": [
+    "aurelixes.link",
+    "portal.aurelixes.com",
+    "releases.aurelixes.com"
+  ]
+}

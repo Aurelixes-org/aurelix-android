@@ -1,5 +1,7 @@
 package link.aurelixes.android.core.service
 
+import link.aurelixes.android.core.shared.AurelixEndpoints
+
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -93,6 +95,6 @@ object OAuthPkceHelper {
         return MessageDigest.isEqual(aBytes, bBytes)
     }
 
-    const val DEFAULT_PORTAL_BASE_URL = "https://portal.aurelixes.com"
-    const val DEFAULT_REGISTER_URL = "https://portal.aurelixes.com/register"
+    const val DEFAULT_PORTAL_BASE_URL = AurelixEndpoints.PORTAL_BASE_URL
+    const val DEFAULT_REGISTER_URL = AurelixEndpoints.REGISTER_URL
 }

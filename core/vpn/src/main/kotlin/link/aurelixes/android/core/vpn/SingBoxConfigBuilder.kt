@@ -11,6 +11,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import link.aurelixes.android.core.shared.AurelixEndpoints
 import link.aurelixes.android.core.shared.CustomRule
 import link.aurelixes.android.core.shared.CustomRuleAction
 import link.aurelixes.android.core.shared.CustomRuleMatchType
@@ -661,10 +662,7 @@ class SingBoxConfigBuilder(
         const val TUN_IPV4_CIDR = "172.19.0.1/30"
         const val TUN_IPV6_CIDR = "fdfe:dcba:9876::1/126"
 
-        val DIRECT_DOMAIN_SUFFIXES = listOf(
-            "aurelixes.link",
-            "portal.aurelixes.com",
-            "releases.aurelixes.com",
+        val DIRECT_DOMAIN_SUFFIXES = AurelixEndpoints.DIRECT_DOMAIN_SUFFIXES + listOf(
             "lan",
             "local",
             "home.arpa",

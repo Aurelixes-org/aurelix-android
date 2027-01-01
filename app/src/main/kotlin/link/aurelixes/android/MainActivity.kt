@@ -19,6 +19,7 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import link.aurelixes.android.core.service.OAuthPkceHelper
+import link.aurelixes.android.core.shared.AurelixEndpoints
 import link.aurelixes.android.ui.AurelixApp
 import link.aurelixes.android.ui.AurelixViewModel
 import java.io.File
@@ -174,6 +175,6 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        const val PORTAL_PRICING_URL = "https://portal.aurelixes.com/pricing"
+        const val PORTAL_PRICING_URL = AurelixEndpoints.PRICING_URL
     }
 }

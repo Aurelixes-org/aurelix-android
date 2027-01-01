@@ -85,13 +85,11 @@ import java.util.Locale
 @Composable
 internal fun RulesScreen(
     rules: List<CustomRule>,
-    activeNotice: AppNotice?,
     onAddRule: (CustomRuleMatchType, String, CustomRuleAction) -> Unit,
     onToggleRule: (String) -> Unit,
     onUpdateRuleAction: (String, CustomRuleAction) -> Unit,
     onDeleteRule: (String) -> Unit,
     onClearAll: () -> Unit,
-    onDismissNotice: () -> Unit,
 ) {
     val colors = AurelixTheme.colors
     val keyboard = LocalSoftwareKeyboardController.current
@@ -203,15 +201,6 @@ internal fun RulesScreen(
             contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (activeNotice != null) {
-                item(key = "notice") {
-                    RulesNoticeBanner(
-                        notice = activeNotice,
-                        onDismiss = onDismissNotice,
-                    )
-                }
-            }
-
             // Quick-add panel
             item(key = "quick_add") {
                 Column(
@@ -706,46 +695,5 @@ private fun actionPillColors(action: CustomRuleAction): Pair<Color, Color> {
         CustomRuleAction.DIRECT -> colors.success to colors.successBg
         CustomRuleAction.PROXY -> colors.info to colors.infoBg
         CustomRuleAction.REJECT -> colors.danger to colors.dangerBg
-    }
-}
-
-@Composable
-private fun RulesNoticeBanner(
-    notice: AppNotice,
-    onDismiss: () -> Unit,
-) {
-    val colors = AurelixTheme.colors
-    val isPositive = notice is AppNotice.CustomRuleApplied || notice is AppNotice.CustomRulesCleared
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(AurelixMetrics.cardRadius))
-            .background(if (isPositive) colors.infoBg else colors.dangerBg)
-            .border(
-                width = AurelixMetrics.hairline,
-                color = if (isPositive) colors.info else colors.danger,
-                shape = RoundedCornerShape(AurelixMetrics.cardRadius),
-            )
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = notice.localizedMessage(),
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (isPositive) colors.info else colors.danger,
-            modifier = Modifier.weight(1f),
-        )
-        IconButton(
-            onClick = onDismiss,
-            modifier = Modifier.size(28.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.Close,
-                contentDescription = stringResource(R.string.action_dismiss),
-                tint = if (isPositive) colors.info else colors.danger,
-                modifier = Modifier.size(16.dp),
-            )
-        }
     }
 }

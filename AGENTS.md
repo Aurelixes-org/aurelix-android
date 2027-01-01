@@ -38,6 +38,11 @@ Engineering rules, architectural boundaries, and verification gates for `aurelix
 5. **In-App APK Update Safety**:
    - Always verify downloaded APK **SHA-256** against `latest.json` before invoking `FileProvider` + system package installer (`REQUEST_INSTALL_PACKAGES`).
    - Keep signing Keystore (`*.jks` / `*.keystore`) strictly out of Git; never rotate signing keys across releases.
+6. **Configuration SSOT, Shared Primitives & File Organization**:
+   - **Endpoints & External URLs**: All external domains/URLs (API base URL, Portal/register/pricing URLs, update manifest URL, OAuth deep link / redirect URI, VPN direct-domain bypass suffixes, and release script defaults) must be centralized in root `endpoints.json` (exposed via generated `AurelixEndpoints` in `:core:shared` / manifest placeholders) — **never** scatter hardcoded domains or URLs across Kotlin code, manifests, or scripts.
+   - **Discoverable File Organization**: Grouping tightly related small models in one file is fine (e.g., `ProxyModels.kt`), but **never** place unrelated domain types (such as app preference enums `AppLanguage`, `AppThemeMode`) into an unrelated aggregate file. Give distinct public types domain-appropriate filenames so they are directly discoverable by name.
+   - **No Copy-Paste Boilerplate**: Reuse shared stateless primitives (e.g., `Json` serializers, default `OkHttpClient`) and protocol/routing tag constants (`PROXY`, `DIRECT`, `AUTO`, `BLOCK`) instead of re-instantiating or repeating magic strings across files. Centralize shared Gradle build parameters (`compileSdk`, `minSdk`, `buildToolsVersion`, `jvmTarget`) instead of duplicating them in every subproject.
+   - **Unified User Notices**: All transient, status, and error user notices must flow through `AurelixViewModel.showNotice` and render via the single root-level `AurelixNoticeHost` (with centralized auto-dismiss and manual dismiss) — **never** scatter per-screen notice banners, raw `Toast`, or duplicate `Snackbar` hosts inside individual screens.
 
 ## 3. UI & Design System (Vantage)
 

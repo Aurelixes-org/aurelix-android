@@ -5,6 +5,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -181,6 +182,91 @@ class AurelixViewModelTest {
         assertEquals(listOf(otherDevice), viewModel.uiState.value.devices)
         assertEquals(VpnConnectionState.Stopped, vpnController.connectionState.first())
         assertTrue(observedNotices.contains(AppNotice.DeviceRemoved))
+
+        collectorJob.cancel()
+    }
+
+    @Test
+    fun noticesAutoDismissAfterTimeoutAndCanBeDismissedManually() = runTest(testDispatcher) {
+        val tokenStore = InMemoryTokenStore()
+        val api = FakeDevAurelixApi(clockEpochMs = { 1_700_000_000_000L })
+        val hwidProvider = Sha256HwidProvider(
+            tokenStore = tokenStore,
+            appVersion = "0.1.15",
+            uuidGenerator = { "notice-test-uuid" },
+            modelProvider = { "Pixel 9" },
+            osVersionProvider = { "15" },
+            abiProvider = { "arm64-v8a" },
+        )
+        val authManager = AuthSessionManager(
+            api = api,
+            tokenStore = tokenStore,
+            hwidProvider = hwidProvider,
+            clockEpochMs = { 1_700_000_000_000L },
+        )
+        val profileManager = ProfileManager(
+            api = api,
+            authSessionManager = authManager,
+            cacheStore = InMemoryProfileCacheStore(),
+        )
+        val vpnController = StubVpnController(
+            configBuilder = SingBoxConfigBuilder(),
+            libboxBridge = StubLibboxBridge(),
+        )
+        val noOpLatencyProber = object : NodeLatencyProber {
+            override suspend fun probe(node: ProxyNode, timeoutMs: Int): Int = NodeLatencyProber.TIMEOUT_RESULT
+            override suspend fun probeAll(
+                nodes: List<ProxyNode>,
+                maxConcurrency: Int,
+                timeoutMs: Int,
+                onNodeResult: (nodeId: String, latencyMs: Int) -> Unit,
+            ): Map<String, Int> = emptyMap()
+        }
+
+        val viewModel = AurelixViewModel(
+            authSessionManager = authManager,
+            profileManager = profileManager,
+            customRuleManager = CustomRuleManager(store = InMemoryCustomRuleStore()),
+            vpnController = vpnController,
+            latencyProber = noOpLatencyProber,
+            tokenStore = tokenStore,
+            appUpdater = AppUpdater(),
+            isKernelBundled = false,
+        )
+
+        val collectorJob = backgroundScope.launch {
+            viewModel.uiState.collect {}
+        }
+
+        // 1. Error notice auto-dismisses after NOTICE_ERROR_AUTO_DISMISS_MS
+        viewModel.signIn("invalid-email", "")
+        runCurrent()
+        assertEquals(AppNotice.InvalidCredentials, viewModel.uiState.value.activeNotice)
+
+        advanceTimeBy(AurelixViewModel.NOTICE_ERROR_AUTO_DISMISS_MS - 100L)
+        runCurrent()
+        assertEquals(AppNotice.InvalidCredentials, viewModel.uiState.value.activeNotice)
+
+        advanceTimeBy(200L)
+        runCurrent()
+        assertNull(viewModel.uiState.value.activeNotice)
+
+        // 2. SignedOut notice auto-dismisses after NOTICE_SHORT_AUTO_DISMISS_MS (no longer bypasses showNotice)
+        viewModel.signOut()
+        runCurrent()
+        assertEquals(AppNotice.SignedOut, viewModel.uiState.value.activeNotice)
+
+        advanceTimeBy(AurelixViewModel.NOTICE_SHORT_AUTO_DISMISS_MS + 100L)
+        runCurrent()
+        assertNull(viewModel.uiState.value.activeNotice)
+
+        // 3. Manual dismissNotice clears immediately
+        viewModel.onVpnPermissionDenied()
+        runCurrent()
+        assertEquals(AppNotice.VpnPermissionDenied, viewModel.uiState.value.activeNotice)
+        viewModel.dismissNotice()
+        runCurrent()
+        assertNull(viewModel.uiState.value.activeNotice)
 
         collectorJob.cancel()
     }

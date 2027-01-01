@@ -76,6 +76,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -173,31 +174,43 @@ fun AurelixApp(
                 modifier = Modifier.fillMaxSize(),
                 color = AurelixTheme.colors.canvas,
             ) {
-                when (state.authState) {
-                    AuthSessionState.Restoring -> {
-                        RestoringSplashScreen()
-                    }
+                var openDevicesFromNotice by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-                    AuthSessionState.SignedOut,
-                    AuthSessionState.Authenticating,
-                    -> {
-                        AuthGateScreen(
-                            isAuthenticating = state.authState is AuthSessionState.Authenticating,
-                            language = state.language,
-                            notice = state.activeNotice,
-                            onSignIn = viewModel::signIn,
-                            onOAuthSignIn = {
-                                val url = viewModel.createOAuthAuthorizeUrl()
-                                onOpenOAuthBrowser(url)
-                            },
-                            onOpenRegister = onOpenRegisterPage,
-                            onSelectLanguage = viewModel::setLanguage,
-                        )
-                    }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when (state.authState) {
+                        AuthSessionState.Restoring -> {
+                            RestoringSplashScreen()
+                        }
 
-                    is AuthSessionState.SignedIn -> {
-                        val navController = rememberNavController()
-                        val navBackStackEntry by navController.currentBackStackEntryAsState()
+                        AuthSessionState.SignedOut,
+                        AuthSessionState.Authenticating,
+                        -> {
+                            AuthGateScreen(
+                                isAuthenticating = state.authState is AuthSessionState.Authenticating,
+                                language = state.language,
+                                onSignIn = viewModel::signIn,
+                                onOAuthSignIn = {
+                                    val url = viewModel.createOAuthAuthorizeUrl()
+                                    onOpenOAuthBrowser(url)
+                                },
+                                onOpenRegister = onOpenRegisterPage,
+                                onSelectLanguage = viewModel::setLanguage,
+                            )
+                        }
+
+                        is AuthSessionState.SignedIn -> {
+                            val navController = rememberNavController()
+                            DisposableEffect(navController) {
+                                openDevicesFromNotice = {
+                                    viewModel.dismissNotice()
+                                    viewModel.loadDevices()
+                                    navController.navigate(Routes.DEVICES)
+                                }
+                                onDispose {
+                                    openDevicesFromNotice = null
+                                }
+                            }
+                            val navBackStackEntry by navController.currentBackStackEntryAsState()
                         val currentRoute = navBackStackEntry?.destination?.route ?: Routes.DASHBOARD
                         val showBottomBar = currentRoute in Routes.topLevelTabs
                         val colors = AurelixTheme.colors
@@ -304,13 +317,11 @@ fun AurelixApp(
                                 composable(Routes.RULES) {
                                     RulesScreen(
                                         rules = state.customRules,
-                                        activeNotice = state.activeNotice,
                                         onAddRule = viewModel::addCustomRule,
                                         onToggleRule = viewModel::toggleCustomRule,
                                         onUpdateRuleAction = viewModel::updateCustomRuleAction,
                                         onDeleteRule = viewModel::deleteCustomRule,
                                         onClearAll = viewModel::clearCustomRules,
-                                        onDismissNotice = viewModel::dismissNotice,
                                     )
                                 }
                                 composable(Routes.SETTINGS) {
@@ -363,6 +374,21 @@ fun AurelixApp(
                             }
                         }
                     }
+                    }
+
+                    val isDeviceLimitNotice = state.activeNotice == AppNotice.DeviceLimitExceeded &&
+                        openDevicesFromNotice != null
+                    AurelixNoticeHost(
+                        notice = state.activeNotice,
+                        actionLabel = if (isDeviceLimitNotice) {
+                            stringResource(R.string.devices_manage_cta)
+                        } else {
+                            null
+                        },
+                        onAction = if (isDeviceLimitNotice) openDevicesFromNotice else null,
+                        onDismiss = viewModel::dismissNotice,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
                 }
             }
         }
@@ -479,7 +505,6 @@ private fun LocalizedContextProvider(
 private fun AuthGateScreen(
     isAuthenticating: Boolean,
     language: AppLanguage,
-    notice: AppNotice?,
     onSignIn: (String, String) -> Unit,
     onOAuthSignIn: () -> Unit,
     onOpenRegister: () -> Unit,
@@ -561,11 +586,6 @@ private fun AuthGateScreen(
                     label = stringResource(R.string.auth_password_label),
                     visualTransformation = PasswordVisualTransformation(),
                 )
-
-                if (notice != null) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    NoticeBanner(notice = notice)
-                }
 
                 Spacer(modifier = Modifier.height(16.dp))
                 Button(
@@ -715,18 +735,6 @@ private fun DashboardScreen(
                     update = state.availableUpdate,
                     downloadProgress = state.downloadProgress,
                     onDownloadClick = onDownloadUpdate,
-                )
-            }
-
-            if (state.activeNotice != null) {
-                NoticeBanner(
-                    notice = state.activeNotice,
-                    actionLabel = if (state.activeNotice == AppNotice.DeviceLimitExceeded) {
-                        stringResource(R.string.devices_manage_cta)
-                    } else {
-                        null
-                    },
-                    onAction = if (state.activeNotice == AppNotice.DeviceLimitExceeded) onOpenDevices else null,
                 )
             }
 
@@ -1358,11 +1366,6 @@ private fun NodesScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (state.activeNotice != null) {
-                    item(key = "NOTICE") {
-                        NoticeBanner(notice = state.activeNotice)
-                    }
-                }
                 item(key = "AUTO") {
                     AutoSelectRow(
                         selected = state.selectedAutoMode,
@@ -1578,10 +1581,6 @@ private fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (state.activeNotice != null) {
-                NoticeBanner(notice = state.activeNotice)
-            }
-
             // Account + active plan summary card
             VantagePanel(padding = 14.dp) {
                 Text(
@@ -2121,9 +2120,6 @@ private fun DevicesScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (state.activeNotice != null) {
-                NoticeBanner(notice = state.activeNotice)
-            }
             if (state.isLoadingDevices && state.devices.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -2585,74 +2581,6 @@ private fun DiagnosticsLogScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun NoticeBanner(
-    notice: AppNotice,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
-    onDismiss: (() -> Unit)? = null,
-) {
-    val colors = AurelixTheme.colors
-    val isPositive = when (notice) {
-        is AppNotice.ProfileRefreshed,
-        AppNotice.ProfileUnchanged,
-        AppNotice.SignedInPlaceholder,
-        AppNotice.SignedOut,
-        AppNotice.DeviceRemoved,
-        is AppNotice.UpdateAvailable,
-        AppNotice.UpdateUpToDate,
-        AppNotice.ConnectRequiredForLatencyTest,
-        is AppNotice.CustomRuleApplied,
-        AppNotice.CustomRulesCleared,
-        -> true
-        else -> false
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(AurelixMetrics.cardRadius))
-            .background(if (isPositive) colors.infoBg else colors.dangerBg)
-            .border(
-                width = AurelixMetrics.hairline,
-                color = if (isPositive) colors.info else colors.danger,
-                shape = RoundedCornerShape(AurelixMetrics.cardRadius),
-            )
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = notice.localizedMessage(),
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (isPositive) colors.info else colors.danger,
-            modifier = Modifier.weight(1f),
-        )
-        if (actionLabel != null && onAction != null) {
-            TextButton(onClick = onAction) {
-                Text(
-                    text = actionLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.accentText,
-                )
-            }
-        }
-        if (onDismiss != null) {
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier.size(28.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = stringResource(R.string.action_dismiss),
-                    tint = if (isPositive) colors.info else colors.danger,
-                    modifier = Modifier.size(16.dp),
-                )
             }
         }
     }

@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
+import link.aurelixes.android.core.shared.AurelixEndpoints
 import link.aurelixes.android.core.shared.AccountSummary
 import link.aurelixes.android.core.shared.ClientDeviceInfo
 import link.aurelixes.android.core.shared.SubscriptionUserInfoParser
@@ -287,7 +288,7 @@ class LiveAurelixApi(
         .header("Accept", "application/json")
 
     companion object {
-        const val DEFAULT_API_BASE_URL = "https://portal.aurelixes.com"
+        const val DEFAULT_API_BASE_URL = AurelixEndpoints.API_BASE_URL
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()

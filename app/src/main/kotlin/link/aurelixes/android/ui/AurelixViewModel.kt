@@ -137,7 +137,6 @@ class AurelixViewModel(
         } else {
             rawVpnState
         }
-        val vpnNotice = (effectiveVpnState as? VpnConnectionState.Failed)?.notice
         AurelixUiState(
             authState = core.first,
             profile = core.second,
@@ -159,7 +158,7 @@ class AurelixViewModel(
             themeMode = prefs.fourth,
             diagnosticLogs = extra.first,
             isDiagnosticLoggingEnabled = extra.fourth,
-            activeNotice = extra.second ?: vpnNotice,
+            activeNotice = extra.second,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -180,6 +179,16 @@ class AurelixViewModel(
             "APP",
             "launch v${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE}) api=${Build.VERSION.SDK_INT} abi=${Build.SUPPORTED_ABIS?.firstOrNull().orEmpty()} kernelBundled=$isKernelBundled",
         )
+        viewModelScope.launch {
+            var lastFailedNotice: AppNotice? = null
+            vpnController.connectionState.collect { vpnState ->
+                val failedNotice = (vpnState as? VpnConnectionState.Failed)?.notice
+                if (failedNotice != null && failedNotice != lastFailedNotice) {
+                    showNotice(failedNotice)
+                }
+                lastFailedNotice = failedNotice
+            }
+        }
         viewModelScope.launch {
             loadStoredRoutingMode()?.let { storedMode ->
                 vpnController.setRoutingMode(storedMode)
@@ -214,7 +223,8 @@ class AurelixViewModel(
     private fun showNotice(notice: AppNotice) {
         noticeDismissJob?.cancel()
         activeNotice.value = notice
-        val shouldAutoDismiss = when (notice) {
+        val autoDismissMs = when (notice) {
+            is AppNotice.ClientUpgradeRequired -> null
             is AppNotice.ProfileRefreshed,
             AppNotice.ProfileUnchanged,
             AppNotice.SignedInPlaceholder,
@@ -224,12 +234,12 @@ class AurelixViewModel(
             AppNotice.ConnectRequiredForLatencyTest,
             is AppNotice.CustomRuleApplied,
             AppNotice.CustomRulesCleared,
-            -> true
-            else -> false
+            -> NOTICE_SHORT_AUTO_DISMISS_MS
+            else -> NOTICE_ERROR_AUTO_DISMISS_MS
         }
-        if (shouldAutoDismiss) {
+        if (autoDismissMs != null) {
             noticeDismissJob = viewModelScope.launch {
-                delay(3_000L)
+                delay(autoDismissMs)
                 if (activeNotice.value == notice) {
                     activeNotice.value = null
                 }
@@ -603,10 +613,10 @@ class AurelixViewModel(
                         onReadyToInstall(result.apkFile)
                     }
                     UpdateDownloadResult.ChecksumMismatch -> {
-                        activeNotice.value = AppNotice.UpdateChecksumMismatch
+                        showNotice(AppNotice.UpdateChecksumMismatch)
                     }
                     UpdateDownloadResult.Failed -> {
-                        activeNotice.value = AppNotice.UpdateFailed
+                        showNotice(AppNotice.UpdateFailed)
                     }
                 }
             } finally {
@@ -640,14 +650,14 @@ class AurelixViewModel(
             selectedAutoMode.value = true
             devices.value = emptyList()
             authSessionManager.signOut()
-            activeNotice.value = AppNotice.SignedOut
+            showNotice(AppNotice.SignedOut)
         }
     }
 
     private suspend fun syncSelectedMembershipProfile(force: Boolean, quiet: Boolean) {
         val signedIn = authSessionManager.state.value as? AuthSessionState.SignedIn ?: return
         val membership = signedIn.selectedMembership ?: run {
-            if (!quiet) activeNotice.value = AppNotice.SubscriptionEmpty
+            if (!quiet) showNotice(AppNotice.SubscriptionEmpty)
             return
         }
         profileManager.loadCached(membership.membershipId, profileName = membership.planName)
@@ -656,7 +666,7 @@ class AurelixViewModel(
         try {
             val bindResult = authSessionManager.bindCurrentDevice(membership.membershipId)
             if (bindResult is ServiceResult.Failure && bindResult.notice == AppNotice.DeviceLimitExceeded) {
-                activeNotice.value = bindResult.notice
+                showNotice(bindResult.notice)
             }
             when (
                 val result = profileManager.refreshProfile(
@@ -727,6 +737,9 @@ class AurelixViewModel(
     private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     companion object {
+        const val NOTICE_SHORT_AUTO_DISMISS_MS = 3_000L
+        const val NOTICE_ERROR_AUTO_DISMISS_MS = 5_000L
+
         fun factory(container: AppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

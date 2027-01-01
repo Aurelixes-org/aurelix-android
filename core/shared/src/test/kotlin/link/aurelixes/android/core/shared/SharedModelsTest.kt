@@ -69,4 +69,15 @@ class SharedModelsTest {
         assertNull(SubscriptionUserInfoParser.parse("invalid-header"))
         assertEquals("5.00 GB", ByteFormatter.formatDecimalBytes(5_000_000_000L))
     }
+
+    @Test
+    fun generatedEndpointsMatchConfiguredHttpsUrlsAndDirectSuffixes() {
+        assertTrue(AurelixEndpoints.API_BASE_URL.startsWith("https://"))
+        assertTrue(AurelixEndpoints.PORTAL_BASE_URL.startsWith("https://"))
+        assertTrue(AurelixEndpoints.REGISTER_URL.startsWith("https://"))
+        assertTrue(AurelixEndpoints.PRICING_URL.startsWith("https://"))
+        assertTrue(AurelixEndpoints.UPDATE_MANIFEST_URL.startsWith("https://"))
+        assertTrue(AurelixEndpoints.DIRECT_DOMAIN_SUFFIXES.isNotEmpty())
+        assertTrue(AurelixEndpoints.DIRECT_DOMAIN_SUFFIXES.all { it.isNotBlank() })
+    }
 }

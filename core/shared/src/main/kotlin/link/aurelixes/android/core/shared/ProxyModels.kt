@@ -120,15 +120,3 @@ data class SubscriptionProfile(
     val totalNodeCount: Int
         get() = groups.sumOf { it.nodes.size }
 }
-
-enum class AppLanguage(val tag: String?) {
-    SYSTEM(null),
-    ZH_HANS("zh-Hans"),
-    EN("en"),
-}
-
-enum class AppThemeMode {
-    SYSTEM,
-    DARK,
-    LIGHT,
-}

@@ -1,5 +1,7 @@
 package link.aurelixes.android.core.service
 
+import link.aurelixes.android.core.shared.AurelixEndpoints
+
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -139,7 +141,7 @@ class AppUpdater(
     }
 
     companion object {
-        const val DEFAULT_LATEST_JSON_URL = "https://releases.aurelixes.com/android/latest.json"
+        const val DEFAULT_LATEST_JSON_URL = AurelixEndpoints.UPDATE_MANIFEST_URL
 
         fun selectUpdate(
             manifest: ReleaseManifest,
