@@ -11,12 +11,18 @@ object VpnIpcContract {
     const val ACTION_SELECT_NODE = "link.aurelixes.android.action.VPN_SELECT_NODE"
     const val ACTION_URL_TEST = "link.aurelixes.android.action.VPN_URL_TEST"
     const val ACTION_QUERY_STATE = "link.aurelixes.android.action.VPN_QUERY_STATE"
+    const val ACTION_BIND_MONITOR = "link.aurelixes.android.action.VPN_BIND_MONITOR"
 
     const val ACTION_STATE_CHANGED = "link.aurelixes.android.broadcast.VPN_STATE_CHANGED"
     const val ACTION_LATENCY_RESULT = "link.aurelixes.android.broadcast.VPN_LATENCY_RESULT"
 
     const val EXTRA_CONFIG_JSON = "extra_config_json"
+    const val EXTRA_CONFIG_PATH = "extra_config_path"
+    const val EXTRA_REQUEST_ID = "extra_request_id"
+    const val EXTRA_IS_QUERY_REPLY = "extra_is_query_reply"
     const val EXTRA_ROUTING_MODE = "extra_routing_mode"
+
+    const val MSG_QUERY_STATE = 1
     const val EXTRA_SELECTED_NODE = "extra_selected_node"
     const val EXTRA_BYPASS_PACKAGES = "extra_bypass_packages"
     const val EXTRA_GROUP_TAG = "extra_group_tag"

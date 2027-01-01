@@ -11,10 +11,11 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import androidx.core.content.ContextCompat
 import link.aurelixes.android.core.vpn.AurelixVpnService
+import link.aurelixes.android.core.vpn.RuleSetAssetExtractor
 import link.aurelixes.android.core.vpn.SingBoxConfigBuilder
 import link.aurelixes.android.core.vpn.SingBoxLocalOptions
 import link.aurelixes.android.core.vpn.VpnIpcContract
-import java.io.File
+import link.aurelixes.android.core.vpn.VpnRuntimeStorage
 
 /**
  * Quick Settings Tile for one-tap VPN toggle and live status reflection from the notification shade.
@@ -66,7 +67,7 @@ class AurelixTileService : TileService() {
             val stopIntent = Intent(this, AurelixVpnService::class.java).apply {
                 action = VpnIpcContract.ACTION_STOP
             }
-            startService(stopIntent)
+            runCatching { startService(stopIntent) }
             return
         }
 
@@ -85,8 +86,14 @@ class AurelixTileService : TileService() {
         }
 
         val mode = container.vpnController.routingMode.value
-        val cacheDb = File(File(filesDir, "libbox"), "cache.db").absolutePath
-        val localRuleSets = link.aurelixes.android.core.vpn.RuleSetAssetExtractor.ensureExtracted(this)
+        val versionCode = VpnRuntimeStorage.resolveCurrentVersionCode(this)
+        val migrated = VpnRuntimeStorage.migrateIfAppVersionChanged(
+            filesDir = filesDir,
+            cacheDir = cacheDir,
+            currentVersionCode = versionCode,
+        )
+        val cacheDb = VpnRuntimeStorage.cacheDbFile(filesDir).absolutePath
+        val localRuleSets = RuleSetAssetExtractor.ensureExtracted(this, forceRefresh = migrated)
         val builtConfig = container.configBuilder.build(
             rawConfigJson = cached.rawSingBoxConfigJson,
             routingMode = mode,
@@ -103,9 +110,17 @@ class AurelixTileService : TileService() {
             return
         }
 
+        val configPath = runCatching {
+            VpnRuntimeStorage.writeActiveConfig(filesDir, builtConfig).absolutePath
+        }.getOrNull()
+        if (configPath == null) {
+            openMainApp()
+            return
+        }
+
         val startIntent = Intent(this, AurelixVpnService::class.java).apply {
             action = VpnIpcContract.ACTION_START
-            putExtra(VpnIpcContract.EXTRA_CONFIG_JSON, builtConfig)
+            putExtra(VpnIpcContract.EXTRA_CONFIG_PATH, configPath)
             putExtra(VpnIpcContract.EXTRA_ROUTING_MODE, mode.wireValue)
             putExtra(VpnIpcContract.EXTRA_SELECTED_NODE, SingBoxConfigBuilder.DEFAULT_AUTO_TAG)
             putStringArrayListExtra(
@@ -116,7 +131,8 @@ class AurelixTileService : TileService() {
             putExtra(VpnIpcContract.EXTRA_NOTIFICATION_CONNECTED_TEXT, getString(R.string.vpn_state_connected))
             putExtra(VpnIpcContract.EXTRA_NOTIFICATION_DISCONNECT_TEXT, getString(R.string.vpn_action_disconnect))
         }
-        ContextCompat.startForegroundService(this, startIntent)
+        runCatching { ContextCompat.startForegroundService(this, startIntent) }
+            .onFailure { openMainApp() }
     }
 
     private fun openMainApp() {

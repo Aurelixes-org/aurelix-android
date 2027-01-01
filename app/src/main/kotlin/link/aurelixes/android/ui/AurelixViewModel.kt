@@ -10,9 +10,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import link.aurelixes.android.AppContainer
 import link.aurelixes.android.BuildConfig
 import link.aurelixes.android.core.service.AppUpdater
@@ -93,6 +95,11 @@ class AurelixViewModel(
 
     private val isPreparingConnect = MutableStateFlow(false)
     private var connectJob: Job? = null
+    private var profileSyncJob: Job? = null
+
+    @Volatile
+    private var lastBoundMembershipId: String? = null
+
     private val directNodeLatencies = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val isTestingDirectLatency = MutableStateFlow(false)
     private var latencyTestJob: Job? = null
@@ -199,7 +206,7 @@ class AurelixViewModel(
                     val account = restored.value
                     vpnController.appendDiagnosticLog("APP", "restoreSession ok signedIn=${account != null}")
                     if (account != null) {
-                        syncSelectedMembershipProfile(force = false, quiet = true)
+                        launchProfileSync(force = false, quiet = true)
                     }
                 }
                 is ServiceResult.Failure -> {
@@ -212,6 +219,10 @@ class AurelixViewModel(
 
     fun logUiEvent(message: String) {
         vpnController.appendDiagnosticLog("UI", message)
+    }
+
+    fun syncVpnState() {
+        vpnController.syncState()
     }
 
     fun dismissNotice() {
@@ -255,7 +266,7 @@ class AurelixViewModel(
                 is ServiceResult.Success -> {
                     vpnController.appendDiagnosticLog("APP", "signInWithPassword ok")
                     showNotice(AppNotice.SignedInPlaceholder)
-                    syncSelectedMembershipProfile(force = true, quiet = false)
+                    launchProfileSync(force = true, quiet = false)
                 }
                 is ServiceResult.Failure -> {
                     vpnController.appendDiagnosticLog("APP", "signInWithPassword failed notice=${result.notice}")
@@ -278,7 +289,7 @@ class AurelixViewModel(
                 is ServiceResult.Success -> {
                     vpnController.appendDiagnosticLog("APP", "OAuth callback exchange ok")
                     showNotice(AppNotice.SignedInPlaceholder)
-                    syncSelectedMembershipProfile(force = true, quiet = false)
+                    launchProfileSync(force = true, quiet = false)
                 }
                 is ServiceResult.Failure -> {
                     vpnController.appendDiagnosticLog("APP", "OAuth callback failed notice=${result.notice}")
@@ -290,15 +301,13 @@ class AurelixViewModel(
 
     fun selectMembership(membershipId: String) {
         authSessionManager.selectMembership(membershipId)
-        viewModelScope.launch {
-            syncSelectedMembershipProfile(force = false, quiet = false)
-        }
+        launchProfileSync(force = false, quiet = false)
     }
 
     fun refreshProfile(force: Boolean = false) {
         viewModelScope.launch {
             authSessionManager.refreshAccount()
-            syncSelectedMembershipProfile(force = force, quiet = false)
+            launchProfileSync(force = force, quiet = false)
         }
     }
 
@@ -332,20 +341,42 @@ class AurelixViewModel(
                 vpnController.appendDiagnosticLog("APP", "connectVpn start (autoMode=${selectedAutoMode.value})")
                 val signedIn = authSessionManager.state.value as? AuthSessionState.SignedIn
                 val membershipId = signedIn?.selectedMembership?.membershipId
+
+                // If cold-start profile sync is still in flight and we have no cached profile yet,
+                // wait briefly for it to complete instead of immediately failing with SubscriptionEmpty.
+                if (profileManager.profile.value == null && profileSyncJob?.isActive == true) {
+                    vpnController.appendDiagnosticLog("APP", "waiting for in-flight cold-start profile sync before connect")
+                    withTimeoutOrNull(PROFILE_SYNC_WAIT_MS) {
+                        profileSyncJob?.join()
+                    }
+                }
+
                 if (!membershipId.isNullOrBlank()) {
-                    val bindResult = authSessionManager.bindCurrentDevice(membershipId)
-                    if (bindResult is ServiceResult.Failure) {
-                        vpnController.appendDiagnosticLog("APP", "bindCurrentDevice failed notice=${bindResult.notice}")
-                        val isHardBlock = bindResult.notice == AppNotice.DeviceLimitExceeded ||
-                            bindResult.notice == AppNotice.MembershipInactive ||
-                            bindResult.notice == AppNotice.MembershipNotFound ||
-                            bindResult.notice == AppNotice.AccountDisabled
-                        if (isHardBlock) {
-                            showNotice(bindResult.notice)
-                            return@launch
+                    if (lastBoundMembershipId == membershipId) {
+                        verifyDeviceBindingInBackground(membershipId)
+                    } else {
+                        val bindResult = withTimeoutOrNull(DEVICE_BIND_CONNECT_TIMEOUT_MS) {
+                            authSessionManager.bindCurrentDevice(membershipId)
+                        }
+                        when (bindResult) {
+                            null -> {
+                                vpnController.appendDiagnosticLog("WRN", "bindCurrentDevice timed out (${DEVICE_BIND_CONNECT_TIMEOUT_MS}ms); continuing connect")
+                                verifyDeviceBindingInBackground(membershipId)
+                            }
+                            is ServiceResult.Success -> {
+                                lastBoundMembershipId = membershipId
+                            }
+                            is ServiceResult.Failure -> {
+                                vpnController.appendDiagnosticLog("APP", "bindCurrentDevice failed notice=${bindResult.notice}")
+                                if (isHardBindBlock(bindResult.notice)) {
+                                    showNotice(bindResult.notice)
+                                    return@launch
+                                }
+                            }
                         }
                     }
                 }
+
                 val currentProfile = profileManager.profile.value
                 if (currentProfile == null) {
                     vpnController.appendDiagnosticLog("ERR", "connect aborted: subscription profile is null")
@@ -366,6 +397,32 @@ class AurelixViewModel(
             } finally {
                 isPreparingConnect.value = false
                 connectJob = null
+            }
+        }
+    }
+
+    private fun isHardBindBlock(notice: AppNotice): Boolean =
+        notice == AppNotice.DeviceLimitExceeded ||
+            notice == AppNotice.MembershipInactive ||
+            notice == AppNotice.MembershipNotFound ||
+            notice == AppNotice.AccountDisabled
+
+    private fun verifyDeviceBindingInBackground(membershipId: String) {
+        viewModelScope.launch {
+            when (val result = authSessionManager.bindCurrentDevice(membershipId)) {
+                is ServiceResult.Success -> {
+                    lastBoundMembershipId = membershipId
+                }
+                is ServiceResult.Failure -> {
+                    vpnController.appendDiagnosticLog("APP", "background bindCurrentDevice failed notice=${result.notice}")
+                    if (isHardBindBlock(result.notice)) {
+                        lastBoundMembershipId = null
+                        if (isVpnActiveOrStarting()) {
+                            vpnController.disconnect()
+                        }
+                        showNotice(result.notice)
+                    }
+                }
             }
         }
     }
@@ -476,6 +533,7 @@ class AurelixViewModel(
         viewModelScope.launch {
             when (val result = authSessionManager.deleteDevice(targetDevice)) {
                 is ServiceResult.Success -> {
+                    lastBoundMembershipId = null
                     devices.value = devices.value.filterNot { it.id == deviceId }
                     if (vpnController.connectionState.value.isActive) {
                         vpnController.disconnect()
@@ -610,6 +668,17 @@ class AurelixViewModel(
                 )
                 when (result) {
                     is UpdateDownloadResult.ReadyToInstall -> {
+                        // Cleanly tear down an active VPN tunnel before invoking the APK installer
+                        // so :bg flushes/closes cache.db cleanly before PackageManager kills processes.
+                        if (isVpnActiveOrStarting()) {
+                            vpnController.appendDiagnosticLog("APP", "disconnecting VPN before in-app APK install")
+                            vpnController.disconnect()
+                            withTimeoutOrNull(PRE_INSTALL_DISCONNECT_WAIT_MS) {
+                                vpnController.connectionState.first {
+                                    it is VpnConnectionState.Stopped || it is VpnConnectionState.Failed
+                                }
+                            }
+                        }
                         onReadyToInstall(result.apkFile)
                     }
                     UpdateDownloadResult.ChecksumMismatch -> {
@@ -638,6 +707,9 @@ class AurelixViewModel(
     fun signOut() {
         connectJob?.cancel()
         connectJob = null
+        profileSyncJob?.cancel()
+        profileSyncJob = null
+        lastBoundMembershipId = null
         isPreparingConnect.value = false
         latencyTestJob?.cancel()
         latencyTestJob = null
@@ -654,6 +726,13 @@ class AurelixViewModel(
         }
     }
 
+    private fun launchProfileSync(force: Boolean, quiet: Boolean) {
+        profileSyncJob?.cancel()
+        profileSyncJob = viewModelScope.launch {
+            syncSelectedMembershipProfile(force = force, quiet = quiet)
+        }
+    }
+
     private suspend fun syncSelectedMembershipProfile(force: Boolean, quiet: Boolean) {
         val signedIn = authSessionManager.state.value as? AuthSessionState.SignedIn ?: return
         val membership = signedIn.selectedMembership ?: run {
@@ -665,8 +744,15 @@ class AurelixViewModel(
         isRefreshingProfile.value = true
         try {
             val bindResult = authSessionManager.bindCurrentDevice(membership.membershipId)
-            if (bindResult is ServiceResult.Failure && bindResult.notice == AppNotice.DeviceLimitExceeded) {
-                showNotice(bindResult.notice)
+            when (bindResult) {
+                is ServiceResult.Success -> {
+                    lastBoundMembershipId = membership.membershipId
+                }
+                is ServiceResult.Failure -> {
+                    if (bindResult.notice == AppNotice.DeviceLimitExceeded) {
+                        showNotice(bindResult.notice)
+                    }
+                }
             }
             when (
                 val result = profileManager.refreshProfile(
@@ -739,6 +825,9 @@ class AurelixViewModel(
     companion object {
         const val NOTICE_SHORT_AUTO_DISMISS_MS = 3_000L
         const val NOTICE_ERROR_AUTO_DISMISS_MS = 5_000L
+        const val PROFILE_SYNC_WAIT_MS = 8_000L
+        const val DEVICE_BIND_CONNECT_TIMEOUT_MS = 4_000L
+        const val PRE_INSTALL_DISCONNECT_WAIT_MS = 1_500L
 
         fun factory(container: AppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {

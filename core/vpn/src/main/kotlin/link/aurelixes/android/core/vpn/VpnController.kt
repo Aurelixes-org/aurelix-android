@@ -1,11 +1,16 @@
 package link.aurelixes.android.core.vpn
 
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.ServiceConnection
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
+import android.os.Message
+import android.os.Messenger
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +27,7 @@ import link.aurelixes.android.core.shared.AppNotice
 import link.aurelixes.android.core.shared.CustomRule
 import link.aurelixes.android.core.shared.RoutingMode
 import link.aurelixes.android.core.shared.VpnConnectionState
-import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 data class VpnNotificationCopy(
     val title: String,
@@ -52,6 +57,7 @@ interface VpnController {
     suspend fun setCustomRules(customRules: List<CustomRule>)
     suspend fun selectNode(nodeId: String)
     suspend fun runUrlTest(groupTag: String = SingBoxConfigBuilder.DEFAULT_PROXY_TAG)
+    fun syncState() = Unit
     fun readDiagnosticLogs(): List<String> = emptyList()
     fun clearDiagnosticLogs() = Unit
     fun appendDiagnosticLog(tag: String, message: String) = Unit
@@ -74,13 +80,30 @@ class AndroidVpnController(
     private val json = Json { ignoreUnknownKeys = true }
     private val diagnosticLogs = VpnDiagnosticLogStore(VpnDiagnosticLogStore.defaultFile(appContext.filesDir))
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val requestIdGenerator = AtomicLong(0L)
+
+    @Volatile
+    private var pendingStartRequestId: Long = 0L
+
+    @Volatile
+    private var lastKnownRequestId: Long = 0L
+
+    @Volatile
+    private var activeTimeoutMs: Long = SERVICE_LAUNCH_TIMEOUT_MS
+
+    @Volatile
+    private var monitorMessenger: Messenger? = null
+
     private val resetLatencyRunnable = Runnable { _isTestingLatency.value = false }
     private val startTimeoutRunnable = Runnable {
         if (_connectionState.value is VpnConnectionState.Starting) {
-            diagnosticLogs.append("ERR", "VPN start timed out after ${START_TIMEOUT_MS / 1000}s")
+            val timedOutReqId = pendingStartRequestId
+            pendingStartRequestId = 0L
+            diagnosticLogs.append("ERR", "VPN start timed out after ${activeTimeoutMs / 1000}s (reqId=$timedOutReqId)")
             runCatching {
                 val stopIntent = Intent(appContext, AurelixVpnService::class.java).apply {
                     action = VpnIpcContract.ACTION_STOP
+                    putExtra(VpnIpcContract.EXTRA_REQUEST_ID, timedOutReqId)
                 }
                 appContext.startService(stopIntent)
             }
@@ -123,6 +146,23 @@ class AndroidVpnController(
         }
     }
 
+    private val monitorConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            monitorMessenger = service?.let { Messenger(it) }
+            queryStateViaMonitor()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            monitorMessenger = null
+            handleMonitorProcessDeath(rebind = false)
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            monitorMessenger = null
+            handleMonitorProcessDeath(rebind = true)
+        }
+    }
+
     init {
         val filter = IntentFilter().apply {
             addAction(VpnIpcContract.ACTION_STATE_CHANGED)
@@ -134,6 +174,60 @@ class AndroidVpnController(
             filter,
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        bindMonitorService()
+    }
+
+    override fun syncState() {
+        if (monitorMessenger != null) {
+            queryStateViaMonitor()
+        } else {
+            bindMonitorService()
+        }
+    }
+
+    private fun bindMonitorService() {
+        runCatching {
+            val intent = Intent(appContext, AurelixVpnService::class.java).apply {
+                action = VpnIpcContract.ACTION_BIND_MONITOR
+            }
+            // Bind without BIND_AUTO_CREATE so stopped :bg is never spawned needlessly; when :bg
+            // is already alive (or starts later), Android connects automatically and notifies on death.
+            appContext.bindService(intent, monitorConnection, 0)
+        }
+    }
+
+    private fun queryStateViaMonitor() {
+        val messenger = monitorMessenger ?: return
+        runCatching {
+            messenger.send(Message.obtain(null, VpnIpcContract.MSG_QUERY_STATE))
+        }.onFailure {
+            monitorMessenger = null
+            bindMonitorService()
+        }
+    }
+
+    private fun handleMonitorProcessDeath(rebind: Boolean) {
+        val current = _connectionState.value
+        if (current is VpnConnectionState.Starting) {
+            mainHandler.removeCallbacks(startTimeoutRunnable)
+            pendingStartRequestId = 0L
+            diagnosticLogs.append("ERR", "VPN :bg process died while starting")
+            _connectionState.value = VpnConnectionState.Failed(
+                AppNotice.KernelStartFailed(detailCode = "vpn_process_died"),
+            )
+        } else if (current.isActive) {
+            diagnosticLogs.append("ERR", "VPN :bg process died while connected")
+            _connectionState.value = VpnConnectionState.Stopped
+        }
+        if (rebind) {
+            bindMonitorService()
+        }
+    }
+
+    private fun scheduleStartTimeout(timeoutMs: Long) {
+        activeTimeoutMs = timeoutMs
+        mainHandler.removeCallbacks(startTimeoutRunnable)
+        mainHandler.postDelayed(startTimeoutRunnable, timeoutMs)
     }
 
     override suspend fun connect(
@@ -147,18 +241,29 @@ class AndroidVpnController(
         currentBypassPackages = bypassPackages
         currentCustomRules = customRules
         val mode = _routingMode.value
+        val requestId = requestIdGenerator.incrementAndGet()
+        pendingStartRequestId = requestId
+        lastKnownRequestId = requestId
 
         _connectionState.value = VpnConnectionState.Starting
         mainHandler.removeCallbacks(startTimeoutRunnable)
-        mainHandler.postDelayed(startTimeoutRunnable, START_TIMEOUT_MS)
 
         val buildOutcome = try {
             withContext(Dispatchers.IO) {
-                val cacheFilePath = File(File(appContext.filesDir, "libbox"), "cache.db").absolutePath
-                val localRuleSets = RuleSetAssetExtractor.ensureExtracted(appContext)
+                val versionCode = VpnRuntimeStorage.resolveCurrentVersionCode(appContext)
+                val migrated = VpnRuntimeStorage.migrateIfAppVersionChanged(
+                    filesDir = appContext.filesDir,
+                    cacheDir = appContext.cacheDir,
+                    currentVersionCode = versionCode,
+                )
+                val cacheFilePath = VpnRuntimeStorage.cacheDbFile(appContext.filesDir).absolutePath
+                val localRuleSets = RuleSetAssetExtractor.ensureExtracted(
+                    context = appContext,
+                    forceRefresh = migrated,
+                )
                 diagnosticLogs.append(
                     "VPN",
-                    "connect requested mode=${mode.wireValue} node=${selectedNodeId ?: "AUTO"} bypass=${bypassPackages.size} customRules=${customRules.count { it.isEnabled }} ruleSets=${localRuleSets.keys}",
+                    "connect reqId=$requestId mode=${mode.wireValue} node=${selectedNodeId ?: "AUTO"} bypass=${bypassPackages.size} customRules=${customRules.count { it.isEnabled }} ruleSets=${localRuleSets.keys} migrated=$migrated",
                 )
                 val verboseLogs = enableDiagnosticLogs || diagnosticLogs.isVerboseLoggingEnabled
                 val builtConfig = configBuilder.build(
@@ -172,39 +277,44 @@ class AndroidVpnController(
                     ),
                     customRules = customRules,
                 )
-                builtConfig.map { jsonStr ->
+                builtConfig.mapCatching { jsonStr ->
+                    val configFile = VpnRuntimeStorage.writeActiveConfig(appContext.filesDir, jsonStr)
                     val summary = if (verboseLogs) summarizeBuiltConfig(jsonStr) else ""
-                    jsonStr to summary
+                    Triple(configFile.absolutePath, jsonStr.length, summary)
                 }
             }
         } catch (e: CancellationException) {
-            mainHandler.removeCallbacks(startTimeoutRunnable)
-            if (_connectionState.value is VpnConnectionState.Starting) {
-                _connectionState.value = VpnConnectionState.Stopped
+            if (pendingStartRequestId == requestId) {
+                mainHandler.removeCallbacks(startTimeoutRunnable)
+                pendingStartRequestId = 0L
+                if (_connectionState.value is VpnConnectionState.Starting) {
+                    _connectionState.value = VpnConnectionState.Stopped
+                }
             }
             throw e
         }
 
-        if (_connectionState.value !is VpnConnectionState.Starting) {
-            mainHandler.removeCallbacks(startTimeoutRunnable)
+        if (_connectionState.value !is VpnConnectionState.Starting || pendingStartRequestId != requestId) {
             return
         }
 
-        val (effectiveJson, summary) = buildOutcome.getOrElse { err ->
+        val (configPath, configBytes, summary) = buildOutcome.getOrElse { err ->
             mainHandler.removeCallbacks(startTimeoutRunnable)
+            pendingStartRequestId = 0L
             diagnosticLogs.append("ERR", "config build failed: ${err.message ?: err.javaClass.simpleName}")
             _connectionState.value = VpnConnectionState.Failed(
                 AppNotice.ConfigValidationFailed(reasonCode = "invalid_sing_box_json"),
             )
             return
         }
-        diagnosticLogs.append("VPN", "config built (${effectiveJson.length} bytes): $summary")
-        diagnosticLogs.append("VPN", "calling startForegroundService(ACTION_START)")
+        diagnosticLogs.append("VPN", "config built ($configBytes bytes -> $configPath): $summary")
+        diagnosticLogs.append("VPN", "calling startForegroundService(ACTION_START reqId=$requestId)")
 
         val copy = notificationCopyProvider()
         val startIntent = Intent(appContext, AurelixVpnService::class.java).apply {
             action = VpnIpcContract.ACTION_START
-            putExtra(VpnIpcContract.EXTRA_CONFIG_JSON, effectiveJson)
+            putExtra(VpnIpcContract.EXTRA_REQUEST_ID, requestId)
+            putExtra(VpnIpcContract.EXTRA_CONFIG_PATH, configPath)
             putExtra(VpnIpcContract.EXTRA_ROUTING_MODE, mode.wireValue)
             putExtra(VpnIpcContract.EXTRA_SELECTED_NODE, selectedNodeId)
             putStringArrayListExtra(VpnIpcContract.EXTRA_BYPASS_PACKAGES, ArrayList(bypassPackages))
@@ -212,17 +322,35 @@ class AndroidVpnController(
             putExtra(VpnIpcContract.EXTRA_NOTIFICATION_CONNECTED_TEXT, copy.connectedText)
             putExtra(VpnIpcContract.EXTRA_NOTIFICATION_DISCONNECT_TEXT, copy.disconnectText)
         }
-        ContextCompat.startForegroundService(appContext, startIntent)
+        scheduleStartTimeout(SERVICE_LAUNCH_TIMEOUT_MS)
+        runCatching {
+            ContextCompat.startForegroundService(appContext, startIntent)
+        }.onFailure { err ->
+            mainHandler.removeCallbacks(startTimeoutRunnable)
+            pendingStartRequestId = 0L
+            diagnosticLogs.append("ERR", "startForegroundService failed: ${err.javaClass.simpleName}: ${err.message}")
+            _connectionState.value = VpnConnectionState.Failed(
+                AppNotice.KernelStartFailed(detailCode = err.javaClass.simpleName),
+            )
+        }
     }
 
     override suspend fun disconnect() {
-        diagnosticLogs.append("VPN", "disconnect requested")
+        val stopRequestId = lastKnownRequestId
+        diagnosticLogs.append("VPN", "disconnect requested reqId=$stopRequestId")
+        pendingStartRequestId = 0L
         mainHandler.removeCallbacks(startTimeoutRunnable)
         _connectionState.value = VpnConnectionState.Stopping
         val stopIntent = Intent(appContext, AurelixVpnService::class.java).apply {
             action = VpnIpcContract.ACTION_STOP
+            putExtra(VpnIpcContract.EXTRA_REQUEST_ID, stopRequestId)
         }
-        appContext.startService(stopIntent)
+        runCatching {
+            appContext.startService(stopIntent)
+        }.onFailure { err ->
+            diagnosticLogs.append("WRN", "startService(ACTION_STOP) failed: ${err.javaClass.simpleName}")
+            _connectionState.value = VpnConnectionState.Stopped
+        }
     }
 
     override suspend fun setRoutingMode(mode: RoutingMode) {
@@ -273,7 +401,10 @@ class AndroidVpnController(
                 putExtra(VpnIpcContract.EXTRA_GROUP_TAG, SingBoxConfigBuilder.DEFAULT_PROXY_TAG)
                 putExtra(VpnIpcContract.EXTRA_SELECTED_NODE, nodeId)
             }
-            appContext.startService(selectIntent)
+            runCatching { appContext.startService(selectIntent) }
+                .onFailure { err ->
+                    diagnosticLogs.append("WRN", "startService(ACTION_SELECT_NODE) failed: ${err.javaClass.simpleName}")
+                }
         }
     }
 
@@ -287,7 +418,12 @@ class AndroidVpnController(
             action = VpnIpcContract.ACTION_URL_TEST
             putExtra(VpnIpcContract.EXTRA_GROUP_TAG, groupTag)
         }
-        appContext.startService(intent)
+        runCatching { appContext.startService(intent) }
+            .onFailure { err ->
+                mainHandler.removeCallbacks(resetLatencyRunnable)
+                _isTestingLatency.value = false
+                diagnosticLogs.append("WRN", "startService(ACTION_URL_TEST) failed: ${err.javaClass.simpleName}")
+            }
     }
 
     override fun readDiagnosticLogs(): List<String> = diagnosticLogs.readLines()
@@ -309,13 +445,34 @@ class AndroidVpnController(
 
     private fun handleStateBroadcast(intent: Intent) {
         val stateName = intent.getStringExtra(VpnIpcContract.EXTRA_STATE) ?: return
+        val incomingRequestId = intent.getLongExtra(VpnIpcContract.EXTRA_REQUEST_ID, 0L)
+        val isQueryReply = intent.getBooleanExtra(VpnIpcContract.EXTRA_IS_QUERY_REPLY, false)
         val mode = RoutingMode.fromWireValue(intent.getStringExtra(VpnIpcContract.EXTRA_ROUTING_MODE))
         val selectedNode = intent.getStringExtra(VpnIpcContract.EXTRA_SELECTED_NODE)
         val connectedAt = intent.getLongExtra(VpnIpcContract.EXTRA_CONNECTED_AT_MS, 0L)
         val errorCode = intent.getStringExtra(VpnIpcContract.EXTRA_ERROR_CODE)
+
+        if (!VpnStateBroadcastFilter.shouldAccept(
+                pendingStartRequestId = pendingStartRequestId,
+                incomingRequestId = incomingRequestId,
+                incomingState = stateName,
+                isQueryReply = isQueryReply,
+            )
+        ) {
+            diagnosticLogs.append(
+                "IPC",
+                "ignored stale state=$stateName reqId=$incomingRequestId pending=$pendingStartRequestId query=$isQueryReply",
+            )
+            return
+        }
+
+        if (incomingRequestId > 0L) {
+            lastKnownRequestId = maxOf(lastKnownRequestId, incomingRequestId)
+        }
+
         diagnosticLogs.append(
             "IPC",
-            "state=$stateName mode=${mode.wireValue} node=${selectedNode ?: "AUTO"}${if (!errorCode.isNullOrBlank()) " err=$errorCode" else ""}",
+            "state=$stateName reqId=$incomingRequestId mode=${mode.wireValue} node=${selectedNode ?: "AUTO"}${if (!errorCode.isNullOrBlank()) " err=$errorCode" else ""}",
         )
 
         _routingMode.value = mode
@@ -338,7 +495,12 @@ class AndroidVpnController(
             }
             else -> VpnConnectionState.Stopped
         }
-        if (stateName != VpnIpcContract.STATE_STARTING) {
+        if (stateName == VpnIpcContract.STATE_STARTING) {
+            if (pendingStartRequestId == 0L || incomingRequestId == pendingStartRequestId) {
+                scheduleStartTimeout(KERNEL_START_TIMEOUT_MS)
+            }
+        } else {
+            pendingStartRequestId = 0L
             mainHandler.removeCallbacks(startTimeoutRunnable)
         }
         if (stateName == VpnIpcContract.STATE_STOPPED || stateName == VpnIpcContract.STATE_FAILED) {
@@ -386,7 +548,8 @@ class AndroidVpnController(
     }.getOrElse { "summary_error:${it.message}" }
 
     private companion object {
-        const val START_TIMEOUT_MS = 15_000L
+        const val SERVICE_LAUNCH_TIMEOUT_MS = 15_000L
+        const val KERNEL_START_TIMEOUT_MS = 25_000L
         const val URL_TEST_TIMEOUT_MS = 10_000L
     }
 }

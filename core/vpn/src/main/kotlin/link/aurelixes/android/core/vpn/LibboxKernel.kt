@@ -70,5 +70,5 @@ interface LibboxKernel {
         interfaceIndex: Int,
         isExpensive: Boolean,
         isConstrained: Boolean,
-    )
+    ): Boolean
 }

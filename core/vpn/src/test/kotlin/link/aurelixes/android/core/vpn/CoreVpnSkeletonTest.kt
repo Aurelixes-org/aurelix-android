@@ -470,4 +470,120 @@ class CoreVpnSkeletonTest {
         assertTrue(reloadedJson.contains("custom-test.example"))
         assertTrue(controller.connectionState.value is VpnConnectionState.Connected)
     }
+
+    @Test
+    fun runtimeStorageMigratesOnVersionChangeAndWritesActiveConfigAtomically() {
+        val rootDir = java.nio.file.Files.createTempDirectory("aurelix-runtime-test").toFile()
+        val filesDir = java.io.File(rootDir, "files").apply { mkdirs() }
+        val cacheDir = java.io.File(rootDir, "cache").apply { mkdirs() }
+        try {
+            val libboxDir = VpnRuntimeStorage.libboxDir(filesDir).apply { mkdirs() }
+            val cacheDb = VpnRuntimeStorage.cacheDbFile(filesDir).apply { writeText("stale-bbolt") }
+            val cacheDbLock = java.io.File(libboxDir, "cache.db.lock").apply { writeText("lock") }
+            val sock = VpnRuntimeStorage.commandSocketFile(filesDir).apply { writeText("sock") }
+            val diagLog = VpnDiagnosticLogStore.defaultFile(filesDir).apply { writeText("keep-me") }
+            val tmpDir = VpnRuntimeStorage.tempDir(cacheDir).apply { mkdirs() }
+            val tmpJunk = java.io.File(tmpDir, "old.tmp").apply { writeText("junk") }
+
+            // First migration cleans stale runtime files and writes version marker, keeping diagnostics log
+            assertTrue(VpnRuntimeStorage.migrateIfAppVersionChanged(filesDir, cacheDir, 17L))
+            assertFalse(cacheDb.exists())
+            assertFalse(cacheDbLock.exists())
+            assertFalse(sock.exists())
+            assertFalse(tmpJunk.exists())
+            assertTrue(diagLog.exists())
+            assertEquals("17", VpnRuntimeStorage.versionMarkerFile(filesDir).readText().trim())
+
+            // Re-running with the same version code is a no-op and preserves new cache.db
+            cacheDb.writeText("fresh-bbolt")
+            assertFalse(VpnRuntimeStorage.migrateIfAppVersionChanged(filesDir, cacheDir, 17L))
+            assertTrue(cacheDb.exists())
+
+            // Upgrading to version 18 triggers cleanup again
+            assertTrue(VpnRuntimeStorage.migrateIfAppVersionChanged(filesDir, cacheDir, 18L))
+            assertFalse(cacheDb.exists())
+            assertEquals("18", VpnRuntimeStorage.versionMarkerFile(filesDir).readText().trim())
+
+            // Atomic active config write/read
+            val written = VpnRuntimeStorage.writeActiveConfig(filesDir, sampleConfig)
+            assertEquals(sampleConfig, VpnRuntimeStorage.readActiveConfig(written.absolutePath))
+
+            // Explicit cache.db recovery delete
+            cacheDb.writeText("corrupt-bbolt")
+            assertTrue(VpnRuntimeStorage.deleteCacheDb(filesDir))
+            assertFalse(cacheDb.exists())
+        } finally {
+            rootDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun vpnTunRetryPolicyRetriesTransientNullsWithBackoff() {
+        val observedDelays = mutableListOf<Long>()
+        var attempts = 0
+        val result = VpnTunRetryPolicy.retryUntilNonNull(
+            retryDelaysMs = longArrayOf(100L, 200L, 400L),
+            sleep = { observedDelays.add(it) },
+        ) {
+            attempts++
+            if (attempts == 3) "tun-fd-42" else null
+        }
+        assertEquals("tun-fd-42", result)
+        assertEquals(3, attempts)
+        assertEquals(listOf(100L, 200L), observedDelays)
+
+        val exhausted = VpnTunRetryPolicy.retryUntilNonNull<String>(
+            retryDelaysMs = longArrayOf(10L, 20L),
+            sleep = {},
+        ) { null }
+        assertEquals(null, exhausted)
+    }
+
+    @Test
+    fun vpnStateBroadcastFilterRejectsStaleIdsAndTileQueryRepliesDuringStart() {
+        // Stale older request ID must be ignored while waiting on request #2
+        assertFalse(
+            VpnStateBroadcastFilter.shouldAccept(
+                pendingStartRequestId = 2L,
+                incomingRequestId = 1L,
+                incomingState = VpnIpcContract.STATE_STOPPED,
+                isQueryReply = false,
+            ),
+        )
+        // Quick Settings Tile ACTION_QUERY_STATE STOPPED reply must not clobber pending request #2
+        assertFalse(
+            VpnStateBroadcastFilter.shouldAccept(
+                pendingStartRequestId = 2L,
+                incomingRequestId = 0L,
+                incomingState = VpnIpcContract.STATE_STOPPED,
+                isQueryReply = true,
+            ),
+        )
+        // Matching request #2 transitions are accepted
+        assertTrue(
+            VpnStateBroadcastFilter.shouldAccept(
+                pendingStartRequestId = 2L,
+                incomingRequestId = 2L,
+                incomingState = VpnIpcContract.STATE_STARTING,
+                isQueryReply = false,
+            ),
+        )
+        assertTrue(
+            VpnStateBroadcastFilter.shouldAccept(
+                pendingStartRequestId = 2L,
+                incomingRequestId = 2L,
+                incomingState = VpnIpcContract.STATE_CONNECTED,
+                isQueryReply = false,
+            ),
+        )
+        // When idle (pendingStartRequestId == 0), query replies sync state cleanly
+        assertTrue(
+            VpnStateBroadcastFilter.shouldAccept(
+                pendingStartRequestId = 0L,
+                incomingRequestId = 5L,
+                incomingState = VpnIpcContract.STATE_CONNECTED,
+                isQueryReply = true,
+            ),
+        )
+    }
 }

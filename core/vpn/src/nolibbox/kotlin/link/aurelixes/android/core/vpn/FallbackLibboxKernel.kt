@@ -38,5 +38,5 @@ class FallbackLibboxKernel : LibboxKernel {
         interfaceIndex: Int,
         isExpensive: Boolean,
         isConstrained: Boolean,
-    ) = Unit
+    ): Boolean = false
 }

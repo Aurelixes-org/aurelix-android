@@ -61,6 +61,7 @@ class RealLibboxKernel : LibboxKernel {
     @Volatile
     private var baseDirFile: File? = null
 
+    private val kernelLock = Any()
     private val commandServerRef = AtomicReference<CommandServer?>(null)
     private val logClientRef = AtomicReference<CommandClient?>(null)
     private val activeTunFdRef = AtomicReference<ParcelFileDescriptor?>(null)
@@ -69,70 +70,80 @@ class RealLibboxKernel : LibboxKernel {
     private var interfaceListener: InterfaceUpdateListener? = null
 
     override fun setup(baseDir: File, workingDir: File, tempDir: File) {
-        baseDir.mkdirs()
-        workingDir.mkdirs()
-        tempDir.mkdirs()
-        baseDirFile = baseDir
-        val options = SetupOptions().apply {
-            basePath = baseDir.absolutePath
-            workingPath = workingDir.absolutePath
-            tempPath = tempDir.absolutePath
-            fixAndroidStack = true
-            logMaxLines = 300
-            debug = false
+        synchronized(kernelLock) {
+            baseDir.mkdirs()
+            workingDir.mkdirs()
+            tempDir.mkdirs()
+            baseDirFile = baseDir
+            val options = SetupOptions().apply {
+                basePath = baseDir.absolutePath
+                workingPath = workingDir.absolutePath
+                tempPath = tempDir.absolutePath
+                fixAndroidStack = true
+                logMaxLines = 300
+                debug = false
+            }
+            Libbox.setup(options)
         }
-        Libbox.setup(options)
     }
 
-    override fun start(configJson: String, tunHost: VpnTunHost): Result<Unit> = runCatching {
-        stop()
+    override fun start(configJson: String, tunHost: VpnTunHost): Result<Unit> = synchronized(kernelLock) {
+        runCatching {
+            stopLocked()
 
-        // Remove stale command.sock if a previous :bg process was killed unexpectedly.
-        baseDirFile?.let { dir ->
-            runCatching { File(dir, "command.sock").delete() }
-        }
+            // Remove stale command.sock if a previous :bg process was killed unexpectedly.
+            baseDirFile?.let { dir ->
+                runCatching { File(dir, VpnRuntimeStorage.COMMAND_SOCK_FILE_NAME).delete() }
+            }
 
-        val platformInterface = LibboxPlatformInterfaceImpl(
-            tunHost = tunHost,
-            onTunEstablished = { pfd ->
-                activeTunFdRef.getAndSet(pfd)?.let { old -> runCatching { old.close() } }
-            },
-            onListenerChanged = { listener -> interfaceListener = listener },
-        )
+            val platformInterface = LibboxPlatformInterfaceImpl(
+                tunHost = tunHost,
+                onTunEstablished = { pfd ->
+                    activeTunFdRef.getAndSet(pfd)?.let { old -> runCatching { old.close() } }
+                },
+                onListenerChanged = { listener -> interfaceListener = listener },
+            )
 
-        val serverHandler = object : CommandServerHandler {
-            override fun serviceStop() = Unit
-            override fun serviceReload() = Unit
-            override fun getSystemProxyStatus(): SystemProxyStatus? = null
-            override fun setSystemProxyEnabled(isEnabled: Boolean) = Unit
-            override fun triggerNativeCrash() = Unit
-            override fun connectSSHAgent(): Int = -1
-            override fun writeDebugMessage(message: String?) {
-                if (!tunHost.isVerboseLoggingEnabled) return
-                val text = message?.trim().orEmpty()
-                if (text.isNotEmpty()) {
-                    Log.d("sing-box", text)
-                    tunHost.recordDiagnosticLog("BOX", text)
+            val serverHandler = object : CommandServerHandler {
+                override fun serviceStop() = Unit
+                override fun serviceReload() = Unit
+                override fun getSystemProxyStatus(): SystemProxyStatus? = null
+                override fun setSystemProxyEnabled(isEnabled: Boolean) = Unit
+                override fun triggerNativeCrash() = Unit
+                override fun connectSSHAgent(): Int = -1
+                override fun writeDebugMessage(message: String?) {
+                    if (!tunHost.isVerboseLoggingEnabled) return
+                    val text = message?.trim().orEmpty()
+                    if (text.isNotEmpty()) {
+                        Log.d("sing-box", text)
+                        tunHost.recordDiagnosticLog("BOX", text)
+                    }
                 }
             }
-        }
 
-        val server = Libbox.newCommandServer(serverHandler, platformInterface)
-        server.start()
-        commandServerRef.set(server)
-        tunHost.recordDiagnosticLog("BOX", "CommandServer started, invoking startOrReloadService (config=${configJson.length} bytes)")
+            val server = Libbox.newCommandServer(serverHandler, platformInterface)
+            server.start()
+            commandServerRef.set(server)
+            tunHost.recordDiagnosticLog("BOX", "CommandServer started, invoking startOrReloadService (config=${configJson.length} bytes)")
 
-        server.startOrReloadService(configJson, OverrideOptions())
-        tunHost.recordDiagnosticLog("BOX", "startOrReloadService succeeded")
-        if (tunHost.isVerboseLoggingEnabled) {
-            startLogSubscription(tunHost)
+            server.startOrReloadService(configJson, OverrideOptions())
+            tunHost.recordDiagnosticLog("BOX", "startOrReloadService succeeded")
+            if (tunHost.isVerboseLoggingEnabled) {
+                startLogSubscription(tunHost)
+            }
+        }.onFailure { err ->
+            tunHost.recordDiagnosticLog("ERR", "kernel.start failed: ${err.javaClass.simpleName}: ${err.message}")
+            stopLocked()
         }
-    }.onFailure { err ->
-        tunHost.recordDiagnosticLog("ERR", "kernel.start failed: ${err.javaClass.simpleName}: ${err.message}")
-        stop()
     }
 
     override fun stop() {
+        synchronized(kernelLock) {
+            stopLocked()
+        }
+    }
+
+    private fun stopLocked() {
         logClientRef.getAndSet(null)?.let { client ->
             runCatching { client.disconnect() }
         }
@@ -258,15 +269,17 @@ class RealLibboxKernel : LibboxKernel {
         interfaceIndex: Int,
         isExpensive: Boolean,
         isConstrained: Boolean,
-    ) {
-        runCatching {
-            interfaceListener?.updateDefaultInterface(
+    ): Boolean {
+        val listener = interfaceListener ?: return false
+        return runCatching {
+            listener.updateDefaultInterface(
                 interfaceName,
                 interfaceIndex,
                 isExpensive,
                 isConstrained,
             )
-        }
+            true
+        }.getOrDefault(false)
     }
 }
 
@@ -290,128 +303,188 @@ private class LibboxPlatformInterfaceImpl(
     }
 
     override fun openTun(options: TunOptions): Int {
-        if (!tunHost.hasVpnPermission()) {
-            error("android: missing vpn permission")
+        val permissionReady = VpnTunRetryPolicy.retryUntilNonNull(
+            onRetry = { attempt, delayMs ->
+                tunHost.recordDiagnosticLog("WRN", "openTun: VPN permission not ready yet, retry #$attempt in ${delayMs}ms")
+            },
+        ) {
+            if (tunHost.hasVpnPermission()) true else null
         }
-
-        val builder = tunHost.createVpnBuilder()
-            .setSession("Aurelix")
-            .setMtu(options.mtu)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            builder.setMetered(false)
+        if (permissionReady != true) {
+            error("android: missing vpn permission")
         }
 
         val addrsLog = mutableListOf<String>()
         var hasInet4 = false
+        val inet4Prefixes = mutableListOf<Pair<String, Int>>()
         val inet4Addr = options.inet4Address
         while (inet4Addr.hasNext()) {
             val prefix = inet4Addr.next()
-            builder.addAddress(prefix.address(), prefix.prefix())
+            inet4Prefixes.add(prefix.address() to prefix.prefix())
             addrsLog.add("${prefix.address()}/${prefix.prefix()}")
             hasInet4 = true
         }
 
         var hasInet6 = false
+        val inet6Prefixes = mutableListOf<Pair<String, Int>>()
         val inet6Addr = options.inet6Address
         while (inet6Addr.hasNext()) {
             val prefix = inet6Addr.next()
-            builder.addAddress(prefix.address(), prefix.prefix())
+            inet6Prefixes.add(prefix.address() to prefix.prefix())
             addrsLog.add("${prefix.address()}/${prefix.prefix()}")
             hasInet6 = true
         }
 
-        val dnsLog = mutableListOf<String>()
-        var routeCount = 0
-        var excludeCount = 0
+        val dnsServers = mutableListOf<String>()
+        val inet4Routes = mutableListOf<Pair<String, Int>>()
+        val inet6Routes = mutableListOf<Pair<String, Int>>()
+        val inet4Excludes = mutableListOf<Pair<String, Int>>()
+        val inet6Excludes = mutableListOf<Pair<String, Int>>()
+        val inet4LegacyRanges = mutableListOf<Pair<String, Int>>()
+        val inet6LegacyRanges = mutableListOf<Pair<String, Int>>()
+
         if (options.autoRoute) {
-            var addedDns = false
             val dnsIter = runCatching { options.dnsServerAddress }.getOrNull()
             if (dnsIter != null) {
                 while (dnsIter.hasNext()) {
                     val dnsAddr = dnsIter.next()
                     if (dnsAddr.isNotBlank()) {
-                        builder.addDnsServer(dnsAddr)
-                        dnsLog.add(dnsAddr)
-                        addedDns = true
+                        dnsServers.add(dnsAddr)
                     }
                 }
             }
-            if (!addedDns) {
-                builder.addDnsServer("172.19.0.2")
-                dnsLog.add("172.19.0.2(fallback)")
-            }
-
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val inet4Route = options.inet4RouteAddress
-                if (inet4Route.hasNext()) {
-                    while (inet4Route.hasNext()) {
-                        val prefix = inet4Route.next()
-                        builder.addRoute(IpPrefix(InetAddress.getByName(prefix.address()), prefix.prefix()))
-                        routeCount++
-                    }
-                } else if (hasInet4) {
-                    builder.addRoute("0.0.0.0", 0)
-                    routeCount++
+                while (inet4Route.hasNext()) {
+                    val prefix = inet4Route.next()
+                    inet4Routes.add(prefix.address() to prefix.prefix())
                 }
-
                 val inet6Route = options.inet6RouteAddress
-                if (inet6Route.hasNext()) {
-                    while (inet6Route.hasNext()) {
-                        val prefix = inet6Route.next()
-                        builder.addRoute(IpPrefix(InetAddress.getByName(prefix.address()), prefix.prefix()))
-                        routeCount++
-                    }
-                } else if (hasInet6) {
-                    builder.addRoute("::", 0)
-                    routeCount++
+                while (inet6Route.hasNext()) {
+                    val prefix = inet6Route.next()
+                    inet6Routes.add(prefix.address() to prefix.prefix())
                 }
-
                 val inet4Exclude = options.inet4RouteExcludeAddress
                 while (inet4Exclude.hasNext()) {
                     val prefix = inet4Exclude.next()
-                    builder.excludeRoute(IpPrefix(InetAddress.getByName(prefix.address()), prefix.prefix()))
-                    excludeCount++
+                    inet4Excludes.add(prefix.address() to prefix.prefix())
                 }
-
                 val inet6Exclude = options.inet6RouteExcludeAddress
                 while (inet6Exclude.hasNext()) {
                     val prefix = inet6Exclude.next()
-                    builder.excludeRoute(IpPrefix(InetAddress.getByName(prefix.address()), prefix.prefix()))
-                    excludeCount++
+                    inet6Excludes.add(prefix.address() to prefix.prefix())
                 }
             } else {
-                var addedV4 = false
                 val inet4Range = options.inet4RouteRange
                 while (inet4Range.hasNext()) {
                     val prefix = inet4Range.next()
-                    builder.addRoute(prefix.address(), prefix.prefix())
-                    addedV4 = true
-                    routeCount++
+                    inet4LegacyRanges.add(prefix.address() to prefix.prefix())
                 }
-                if (!addedV4 && hasInet4) {
-                    builder.addRoute("0.0.0.0", 0)
-                    routeCount++
-                }
-
                 val inet6Range = options.inet6RouteRange
                 while (inet6Range.hasNext()) {
                     val prefix = inet6Range.next()
-                    builder.addRoute(prefix.address(), prefix.prefix())
-                    routeCount++
+                    inet6LegacyRanges.add(prefix.address() to prefix.prefix())
                 }
             }
         }
 
-        // Mandatory loop prevention + user-selected per-app bypass.
-        runCatching { builder.addDisallowedApplication(tunHost.hostPackageName) }
-        tunHost.bypassPackages.forEach { pkg ->
-            if (pkg.isNotBlank() && pkg != tunHost.hostPackageName) {
-                runCatching { builder.addDisallowedApplication(pkg) }
+        val dnsLog = mutableListOf<String>()
+        var routeCount = 0
+        var excludeCount = 0
+
+        fun buildAndEstablish(): ParcelFileDescriptor? {
+            dnsLog.clear()
+            routeCount = 0
+            excludeCount = 0
+
+            val builder = tunHost.createVpnBuilder()
+                .setSession("Aurelix")
+                .setMtu(options.mtu)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                builder.setMetered(false)
             }
+
+            inet4Prefixes.forEach { (addr, prefix) -> builder.addAddress(addr, prefix) }
+            inet6Prefixes.forEach { (addr, prefix) -> builder.addAddress(addr, prefix) }
+
+            if (options.autoRoute) {
+                if (dnsServers.isNotEmpty()) {
+                    dnsServers.forEach { dnsAddr ->
+                        builder.addDnsServer(dnsAddr)
+                        dnsLog.add(dnsAddr)
+                    }
+                } else {
+                    builder.addDnsServer("172.19.0.2")
+                    dnsLog.add("172.19.0.2(fallback)")
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    if (inet4Routes.isNotEmpty()) {
+                        inet4Routes.forEach { (addr, prefix) ->
+                            builder.addRoute(IpPrefix(InetAddress.getByName(addr), prefix))
+                            routeCount++
+                        }
+                    } else if (hasInet4) {
+                        builder.addRoute("0.0.0.0", 0)
+                        routeCount++
+                    }
+
+                    if (inet6Routes.isNotEmpty()) {
+                        inet6Routes.forEach { (addr, prefix) ->
+                            builder.addRoute(IpPrefix(InetAddress.getByName(addr), prefix))
+                            routeCount++
+                        }
+                    } else if (hasInet6) {
+                        builder.addRoute("::", 0)
+                        routeCount++
+                    }
+
+                    inet4Excludes.forEach { (addr, prefix) ->
+                        builder.excludeRoute(IpPrefix(InetAddress.getByName(addr), prefix))
+                        excludeCount++
+                    }
+                    inet6Excludes.forEach { (addr, prefix) ->
+                        builder.excludeRoute(IpPrefix(InetAddress.getByName(addr), prefix))
+                        excludeCount++
+                    }
+                } else {
+                    if (inet4LegacyRanges.isNotEmpty()) {
+                        inet4LegacyRanges.forEach { (addr, prefix) ->
+                            builder.addRoute(addr, prefix)
+                            routeCount++
+                        }
+                    } else if (hasInet4) {
+                        builder.addRoute("0.0.0.0", 0)
+                        routeCount++
+                    }
+
+                    inet6LegacyRanges.forEach { (addr, prefix) ->
+                        builder.addRoute(addr, prefix)
+                        routeCount++
+                    }
+                }
+            }
+
+            // Mandatory loop prevention + user-selected per-app bypass.
+            runCatching { builder.addDisallowedApplication(tunHost.hostPackageName) }
+            tunHost.bypassPackages.forEach { pkg ->
+                if (pkg.isNotBlank() && pkg != tunHost.hostPackageName) {
+                    runCatching { builder.addDisallowedApplication(pkg) }
+                }
+            }
+
+            return builder.establish()
         }
 
-        val pfd = builder.establish() ?: error("VpnService.Builder.establish() returned null")
+        val pfd = VpnTunRetryPolicy.retryUntilNonNull(
+            onRetry = { attempt, delayMs ->
+                tunHost.recordDiagnosticLog("WRN", "openTun: Builder.establish() returned null, retry #$attempt in ${delayMs}ms")
+            },
+        ) {
+            buildAndEstablish()
+        } ?: error("VpnService.Builder.establish() returned null")
+
         onTunEstablished(pfd)
         tunHost.recordDiagnosticLog(
             "TUN",
